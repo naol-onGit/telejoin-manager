@@ -1,0 +1,35 @@
+"""Safe activity log entries.
+
+Messages and JSON details must never contain login codes, two-step passwords,
+API tokens, session material, or plaintext private invitation URLs.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, utcnow
+
+
+class ActivityLog(Base):
+    __tablename__ = "activity_logs"
+    __table_args__ = (
+        Index("ix_activity_logs_created_at", "created_at"),
+        Index("ix_activity_logs_queue_id", "queue_id"),
+        Index("ix_activity_logs_queue_item_id", "queue_item_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    queue_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("queues.id", ondelete="SET NULL"), nullable=True
+    )
+    queue_item_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("queue_items.id", ondelete="SET NULL"), nullable=True
+    )
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    details_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

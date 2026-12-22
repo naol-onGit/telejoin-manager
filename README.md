@@ -1,0 +1,209 @@
+# TeleJoin Manager
+
+TeleJoin Manager is a local-first Windows desktop application for collecting, validating, and processing Telegram group and channel invitation links. It is designed for non-technical users: install `TeleJoin-Manager-Setup.exe`, connect a Telegram account, paste links, review them, and manage a persistent joining queue and history.
+
+> **Status:** Milestone 7 of 9 is complete. The desktop app can sign in to your own Telegram account with a phone number, login code, and optional two-step verification password. The Telethon session and API credentials are stored encrypted with AES-256-GCM under a Windows DPAPI-wrapped key. You can paste up to 50 Telegram links at a time, review validation and duplicate results, add them to a persistent local queue, and run a sequential Telethon join worker after an explicit confirmation. The worker resolves public usernames and private invitations, verifies membership before reporting `joined`, schedules `FloodWait` retries, pauses safely on revoked sessions or connection failures, and lets an active Telegram call finish before pausing, stopping, or shutting down. The queue can be paused, resumed, stopped, retried, and cleared item by item. Private invite links are encrypted at rest, always displayed masked, and never written to logs. The dashboard shows local queue and activity analytics, history supports search, event-type filters, and confirmed CSV export, queue results can be exported to CSV after a plaintext-link warning, and Settings lets you choose the theme, control native Windows notifications, and (with a separate confirmation) delete all local data. Activity history is paginated and local.
+
+## Product direction
+
+- **Desktop:** Electron main process, secure preload bridge, and a React + TypeScript + Tailwind CSS interface.
+- **Local backend:** Python + FastAPI + SQLAlchemy, packaged as `telejoin-backend.exe` with PyInstaller.
+- **Database:** SQLite stored under `%LOCALAPPDATA%\TeleJoinManager\`.
+- **Telegram:** Telethon using the user's own authenticated Telegram account, with explicit confirmation and strict rate-limit compliance.
+- **Distribution:** Windows installer built with electron-builder and NSIS. End users never install Python, Node.js, or a database.
+
+### Telegram account risk
+
+Telethon uses Telegram's client API, not the Bot API. Automated joining can trigger Telegram's anti-spam systems and may lead to rate limits, restrictions, or account bans. This application therefore:
+
+- asks for explicit confirmation before starting a queue;
+- uses one sequential worker and never auto-starts a saved queue;
+- respects `FloodWait` and records rate-limited items with a retry time;
+- never uses parallel flooding, proxy rotation, multiple accounts, or any other limit bypass;
+- reports `joined` only when Telegram confirms it or the application verifies membership.
+
+## Architecture at a glance
+
+```text
+Electron main process
+  |-- manages the window, lifecycle, native notifications, and IPC allowlist
+  |-- starts telejoin-backend.exe and holds its per-launch local API token
+  |
+  +-- React renderer (sandboxed, no Node.js access)
+        |-- calls only the typed preload bridge: window.telejoin.*
+        |-- never talks to Telegram or the local backend directly
+  |
+  +-- Python backend (FastAPI on 127.0.0.1, random port)
+        |-- Telethon -> Telegram MTProto
+        |-- queue runner and link validation
+        |-- SQLAlchemy -> SQLite in %LOCALAPPDATA%\TeleJoinManager\
+```
+
+See [docs/architecture.md](docs/architecture.md) for the full design and [docs/decisions/0001-local-first-desktop-architecture.md](docs/decisions/0001-local-first-desktop-architecture.md) for the rationale.
+
+## Pinned toolchain
+
+| Tool | Version | Pinned in |
+|---|---|---|
+| Git | 2.51.0 (Windows) | documented in this README |
+| Python | 3.14.2 | `.python-version` |
+| Node.js | 24.13.0 | `.nvmrc` |
+| npm | 11.8.0 | `package.json` (`packageManager`) |
+
+Backend runtime dependencies (FastAPI, Uvicorn, SQLAlchemy, aiosqlite, Alembic, Pydantic, greenlet, Telethon 1.46.0, cryptography 51.0.1) are pinned in `backend\requirements.txt` and installed into `backend\.venv`. Test dependencies are pinned in `backend\requirements-dev.txt`.
+
+Desktop dependencies are pinned exactly in `package.json` (lockfile: `package-lock.json`): Electron 45.8.2, React 19.3.1, React DOM 19.3.1, lucide-react 1.94.0, TypeScript 7.1.2, Vite 8.4.4, @vitejs/plugin-react 6.3.1, Tailwind CSS 4.3.5, @tailwindcss/vite 4.3.5, concurrently 10.1.0, cross-env 10.1.0, wait-on 9.5.1, plus type packages. PyInstaller and electron-builder are **not installed yet**; each is added in the milestone that needs it.
+
+## Desktop quick start (development only)
+
+End users will run the installer, not these commands. From the repository root:
+
+```powershell
+Set-Location "C:\Users\naoly\OneDrive\Documents\Default Project"
+npm install
+npm run build
+npm start
+```
+
+`npm start` compiles the Electron main/preload code to `dist-electron\`, builds the React renderer to `frontend\dist\`, and opens the desktop window. What you should see:
+
+1. A short loading screen while the local backend starts.
+2. A dashboard showing real backend status: version `0.1.0`, schema revision `0001_initial`, a healthy database, the loopback port, the data/log folders, your Telegram connection state, and local analytics (queue totals, finished/successful counts and success rate, items needing attention, pending items, 7-day processed/joined/event totals, history total, last activity, and the 5 most recent events).
+3. A **Telegram account** page with a sign-in wizard: Telegram API ID/API hash, phone number in international format, the login code, and — only if enabled on your account — your two-step verification password.
+4. After sign-in: masked phone, username, connected/last-verified times, **Verify connection**, and **Disconnect** (revokes the Telegram session and deletes the encrypted local session file).
+5. An **Add links** page: paste up to 50 public usernames, post links, private invites, or `tg://` links; review each entry's validation and duplicate status; then add the valid, non-duplicate links to the queue.
+6. A **Queue** page: queue status and per-status counts, Start / Pause / Resume / Stop, Clear finished, and per-item Retry / Remove. Starting asks for explicit confirmation that your Telegram account will join the selected communities and that Telegram limits apply. While running, the queue processes links one at a time and the page refreshes progress automatically; Pause and Stop let the current Telegram call finish before stopping. Statuses reflect only real Telegram outcomes or membership verification that the local backend has stored. **Export CSV** saves the queue through a save dialog after a separate warning that the file contains plaintext invitation links, including private invites.
+7. A **History** page: newest-first local activity (links added, lifecycle changes, join outcomes, rate limits, retries, removals, recovery after restart) with paging, text search, an event-type filter, active-filter chips that can be cleared, and confirmed CSV export of the filtered history (history CSV excludes invite secrets).
+8. A **Settings** page: theme (`System`, `Dark`, `Light`), notification preferences (enable notifications, notify on queue completion, notify when items need attention), and a separate confirmed **Delete all local data** action that stops the backend, clears the Electron profile/cache, removes the data folder contents, and exits.
+9. Native Windows notifications for queue completion, pause, and items needing attention while the app is running; notification bodies use masked labels for private invites and never include invite codes.
+10. Closing the window (or clicking Exit) stops the backend gracefully and leaves no Python process behind.
+
+Telegram sign-in talks directly from this computer to Telegram. API hashes, login codes, two-step passwords, private invite codes, and session strings are never logged. Rate limits (FloodWait) are never bypassed: a rate-limited item stores the wait time Telegram requested and is retried only after that time has passed while the queue is running.
+
+If the backend cannot start, the window shows a diagnostics screen with the error code, exit code, recent backend output, and **Retry / Open logs folder / Exit** buttons.
+
+Other commands:
+
+```powershell
+npm run dev        # Vite dev server on 127.0.0.1:5173 + Electron with hot reload
+npm run typecheck  # TypeScript checks for electron/ and frontend/
+npm run test:unit  # 74 Node tests: locator, API client, preload, IPC, notifications, data reset, backend manager (real backend)
+npm run test:smoke # Real Electron launch + shutdown, success path and failure path
+```
+
+In development the app keeps its data under `%LOCALAPPDATA%\TeleJoinManager\` (including Electron's own cache in `electron\`). See [docs/desktop.md](docs/desktop.md) for the process model, IPC surface, security rules, and troubleshooting.
+
+## Backend quick start (development only)
+
+The backend is not what end users run — they will use the installer. These commands are for development and verification.
+
+Run the automated backend tests from the repository root:
+
+```powershell
+Set-Location "C:\Users\naoly\OneDrive\Documents\Default Project"
+backend\.venv\Scripts\python.exe -m pytest backend\tests -q
+```
+
+Recreate the virtual environment and install pinned dependencies if needed:
+
+```powershell
+py -3.14 -m venv backend\.venv
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+```
+
+Run the backend manually on loopback (Terminal 1):
+
+```powershell
+Set-Location "C:\Users\naoly\OneDrive\Documents\Default Project\backend"
+$env:TELEJOIN_TOKEN = 'dev-only-token-0123456789abcdef0123456789abcdef'
+$env:TELEJOIN_DATA_DIR = (Join-Path (Get-Location) '.devdata')
+.\.venv\Scripts\python.exe run_backend.py
+```
+
+Wait for the ready event, for example `{"event":"ready","port":51234,"pid":1234,"version":"0.1.0"}`, then check it from Terminal 2 (replace `<PORT>`):
+
+```powershell
+$headers = @{ 'X-TeleJoin-Token' = 'dev-only-token-0123456789abcdef0123456789abcdef' }
+Invoke-RestMethod -Uri 'http://127.0.0.1:<PORT>/api/v1/health' -Headers $headers | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:<PORT>/api/v1/system/shutdown' -Headers $headers
+```
+
+Expected health result: `status = ok`, `schema_revision = 0001_initial`. The backend writes only to `backend\.devdata\` (ignored by Git) in this mode. See [docs/backend.md](docs/backend.md) for the startup handshake, API, schema, logging, backups, debugging, and the Electron-style stdin test.
+
+## Repository layout
+
+```text
+telejoin-manager/
+├── electron/           Electron main process, preload, IPC handlers, backend manager
+├── frontend/           React + TypeScript + Tailwind renderer (Vite project)
+├── backend/            FastAPI backend: app/, migrations/, tests/, run_backend.py, requirements
+├── tests/              Node tests for Electron modules and the Electron smoke test
+├── scripts/            Build, packaging, and verification scripts
+├── installer/          NSIS and icon assets for the Windows installer
+├── docs/               Architecture, backend, desktop, and development guides, ADRs
+├── package.json        Root scripts and pinned desktop dependencies
+└── README.md
+```
+
+Build outputs (`dist-electron/`, `frontend/dist/`, `node_modules/`) and runtime data are ignored by Git. Folders reserved for later milestones (for example `installer/`) keep `.gitkeep` placeholders.
+
+## Milestones
+
+| # | Milestone | Status |
+|---|---|---|
+| 1 | Repository setup, folder skeleton, docs, ignore rules, toolchain pins | Complete |
+| 2 | Backend foundation: local FastAPI server, token auth, SQLite, migrations, backups | Complete |
+| 3 | Electron shell, backend manager, secure IPC, graceful shutdown | Complete |
+| 4 | Telethon authentication, encrypted session, 2FA, connection status | Complete |
+| 5 | Link parser, review UI, persistent queue, history storage | Complete |
+| 6 | Telethon resolution, sequential joining engine, FloodWait handling, recovery | Complete |
+| 7 | Dashboard analytics, history search/export, settings, native notifications | Complete |
+| 8 | Security hardening, end-to-end tests, QA | Next |
+| 9 | PyInstaller build, NSIS installer, clean-machine tests, release | Planned |
+
+## Verify the repository setup
+
+Run from the repository root:
+
+```powershell
+.\scripts\verify_repository.ps1
+```
+
+If PowerShell blocks local scripts, use:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify_repository.ps1
+```
+
+The script checks required files, directory structure, tool versions, Git initialization, and that secrets, sessions, databases, and build outputs are ignored. It does not install anything.
+
+Useful read-only commands:
+
+```powershell
+git status
+py -3.14 --version
+node --version
+npm --version
+git check-ignore -v --no-index .env database/telejoin.db sessions/telegram.session release/TeleJoin-Manager-Setup.exe
+```
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Backend guide](docs/backend.md)
+- [Desktop guide](docs/desktop.md)
+- [Development guide](docs/development.md)
+- [ADR 0001: Local-first Windows desktop architecture](docs/decisions/0001-local-first-desktop-architecture.md)
+
+## Data and secret rules
+
+- Runtime data lives in `%LOCALAPPDATA%\TeleJoinManager\`, never in the installation directory or repository. Electron's Chromium profile is kept in `<data_dir>\electron\` so everything stays under one folder.
+- Desktop build output (`dist-electron\`, `frontend\dist\`) is regenerated by `npm run build` and ignored by Git.
+- Telegram session files, login codes, two-step passwords, API tokens, API hashes, private keys, databases, and CSV exports must never be committed.
+- The Telegram session (`sessions\telegram.session.enc`) and API credentials (`config\telegram_credentials.enc`) are encrypted at rest with AES-256-GCM using a random key that is wrapped with Windows DPAPI and stored at `config\session.key`. Only the current Windows user profile can unwrap it. A missing key is never silently regenerated over existing encrypted data.
+- The database stores only a masked phone number and public profile fields for the account; the full phone number and session string are never written to SQLite or logs.
+- Private invite links in the queue are encrypted with the same DPAPI-wrapped key (AES-256-GCM, purpose `queue-invite-url`) and are never returned in plaintext by the regular queue API. Duplicate detection uses a keyed HMAC-SHA256 fingerprint of the normalized link, so invite codes are not stored in plaintext for comparison either. The UI and logs show only masked values such as `t.me/+••••3456`.
+- CSV export is always explicit and always plaintext: history export asks for confirmation and contains no invite secrets; queue export asks for confirmation with a warning and includes decrypted private invitation links by design. Exports are written only through the main-process save dialog, are capped at 10,000 rows (reported as truncated), and prefix spreadsheet formula characters with `'`. Exported CSV files must never be committed to Git.
+- Settings (theme and notification preferences) are stored as one validated JSON row in the existing `app_settings` table and default safely when missing or invalid.
+- **Delete all local data** requires explicit renderer confirmation plus an acknowledgment checkbox; Electron main validates the application data directory before removing its children, after stopping the backend and clearing Chromium storage. It removes the database, session, credentials, key, logs, backups, and Electron profile in the data folder; CSV files saved elsewhere are not deleted.
+- Development commands are added milestone by milestone. Do not install dependencies ahead of the milestone that needs them.

@@ -1,0 +1,35 @@
+/** IPC channel names shared by the main process, preload, and tests. */
+
+export const IPC_CHANNELS = {
+  getState: "system:get-state",
+  retryBackend: "system:retry-backend",
+  openLogsFolder: "system:open-logs-folder",
+  quit: "system:quit",
+  backendState: "system:backend-state",
+  telegramGetStatus: "telegram:get-status",
+  telegramVerifyAccount: "telegram:verify-account",
+  telegramStartAuth: "telegram:start-auth",
+  telegramSubmitCode: "telegram:submit-code",
+  telegramSubmitPassword: "telegram:submit-password",
+  telegramCancelAuth: "telegram:cancel-auth",
+  telegramLogout: "telegram:logout",
+  queueGet: "queue:get",
+  queuePreviewLinks: "queue:preview-links",
+  queueAddLinks: "queue:add-links",
+  queueStart: "queue:start",
+  queuePause: "queue:pause",
+  queueResume: "queue:resume",
+  queueStop: "queue:stop",
+  queueRetryItem: "queue:retry-item",
+  queueRemoveItem: "queue:remove-item",
+  queueClearCompleted: "queue:clear-completed",
+  queueExport: "queue:export",
+  historyList: "history:list",
+  historyExport: "history:export",
+  dashboardGet: "dashboard:get",
+  settingsGet: "settings:get",
+  settingsUpdate: "settings:update",
+  settingsDeleteAll: "settings:delete-all-local-data",
+} as const;
+
+export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

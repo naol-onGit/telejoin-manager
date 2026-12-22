@@ -1,0 +1,44 @@
+{
+  "name": "telejoin-manager",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first Windows desktop application for managing Telegram invitation links, queues, and joining history.",
+  "license": "UNLICENSED",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "typecheck": "tsc -p electron/tsconfig.json --noEmit && tsc -p frontend/tsconfig.json",
+    "build:electron": "tsc -p electron/tsconfig.json",
+    "build:renderer": "vite build frontend",
+    "build": "npm run build:electron && npm run build:renderer",
+    "start": "npm run build && electron .",
+    "dev:renderer": "vite frontend",
+    "dev:electron": "npm run build:electron && wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .",
+    "dev": "concurrently -k -n renderer,electron -c cyan,magenta \"npm:dev:renderer\" \"npm:dev:electron\"",
+    "test:unit": "npm run build:electron && node --test tests/backend-locator.test.cjs tests/backend-client.test.cjs tests/backend-manager.test.cjs tests/electron-preload.test.cjs tests/electron-ipc.test.cjs tests/notifications.test.cjs tests/data-reset.test.cjs",
+    "test:smoke": "npm run build && node tests/electron-smoke.cjs && node tests/electron-smoke.cjs --failure"
+  },
+  "engines": {
+    "node": ">=24.13.0 <25",
+    "npm": ">=11.8.0 <12"
+  },
+  "packageManager": "npm@11.8.0",
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "concurrently": "10.1.0",
+    "cross-env": "10.1.0",
+    "electron": "45.8.2",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
+    "wait-on": "9.5.1"
+  },
+  "dependencies": {
+    "lucide-react": "1.94.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}
