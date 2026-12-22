@@ -1,4 +1,4 @@
-# Security Guide (Milestone 9)
+# Security Guide
 
 TeleJoin Manager is a local-first Windows desktop application that handles a personal Telegram session and private invitation links. This guide summarizes the security controls that are implemented and tested, the threat model they address, and the checks to run before a release.
 
