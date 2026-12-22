@@ -16,23 +16,49 @@ export interface DataResetResult {
   failed: string[];
 }
 
+export const DATA_DIRECTORY_BASENAME = "TeleJoinManager";
+
 export function isSafeDataDirectory(dataDir: string): boolean {
   if (typeof dataDir !== "string" || !dataDir.trim() || !path.isAbsolute(dataDir)) {
     return false;
   }
   const resolved = path.resolve(dataDir);
   const root = path.parse(resolved).root;
-  if (resolved.toLowerCase() === root.toLowerCase()) {
+  const normalized = resolved.toLowerCase();
+  if (normalized === root.toLowerCase()) {
     return false;
   }
-  if (resolved.toLowerCase() === path.resolve(os.homedir()).toLowerCase()) {
+  const home = path.resolve(os.homedir());
+  const normalizedHome = home.toLowerCase();
+  if (normalized === normalizedHome || normalizedHome.startsWith(`${normalized}${path.sep}`)) {
+    // Never allow deleting the user's home directory or an ancestor of it.
     return false;
   }
   const relative = path.relative(root, resolved);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
     return false;
   }
-  return resolved.split(path.sep).filter(Boolean).length >= 2;
+  const segments = resolved.split(path.sep).filter(Boolean);
+  const minimumSegments = process.platform === "win32" ? 4 : 2;
+  if (segments.length < minimumSegments) {
+    return false;
+  }
+  // Only the dedicated application data folder may be reset. A caller bug or
+  // a bad override must never be able to wipe an arbitrary directory.
+  if (path.basename(resolved).toLowerCase() !== DATA_DIRECTORY_BASENAME.toLowerCase()) {
+    return false;
+  }
+  try {
+    const stats = fs.lstatSync(resolved);
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      return false;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function resetDataDirectory(dataDir: string): DataResetResult {

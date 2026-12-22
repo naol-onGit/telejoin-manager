@@ -22,9 +22,10 @@ import { resolveBackendCommand } from "./backend/backend-locator";
 import type { TelegramResult } from "./backend/backend-client";
 import type { AppStatePayload, BackendState } from "./backend/types";
 import { resetDataDirectory } from "./data-reset";
+import { runRendererE2eScenario, type E2eCheck } from "./e2e";
 import { registerIpcHandlers, type DeleteAllLocalDataOutcome, type SaveCsvOutcome } from "./ipc/register-ipc";
 import { IPC_CHANNELS } from "./ipc/channels";
-import { isAllowedRendererUrl } from "./ipc/url-policy";
+import { isAllowedRendererRequestUrl, isAllowedRendererUrl } from "./ipc/url-policy";
 import { createAppLogger, type AppLogger } from "./logger";
 import { QueueNotificationWatcher, type NotificationPayload } from "./notifications";
 
@@ -91,9 +92,12 @@ async function run(): Promise<void> {
     : pathToFileURL(rendererIndexPath).href;
 
   const smokeReportPath = !isPackaged ? process.env.TELEJOIN_SMOKE_REPORT?.trim() : undefined;
+  const e2eReportPath = !isPackaged ? process.env.TELEJOIN_E2E_REPORT?.trim() : undefined;
+  const isE2eTest = Boolean(e2eReportPath);
   const smokeProblems: string[] = [];
   let rendererReady = false;
   let smokeFinalized = false;
+  let e2eStarted = false;
 
   let mainWindow: BrowserWindow | null = null;
   let quitting = false;
@@ -347,11 +351,75 @@ async function run(): Promise<void> {
     }
   }
 
+  function writeE2eReport(checks: E2eCheck[]): void {
+    if (!e2eReportPath) {
+      return;
+    }
+    try {
+      fs.mkdirSync(path.dirname(e2eReportPath), { recursive: true });
+      fs.writeFileSync(
+        e2eReportPath,
+        `${JSON.stringify(
+          {
+            reportVersion: 1,
+            ok: checks.length > 0 && checks.every((item) => item.ok),
+            checks,
+            rendererReady,
+            rendererUrl: allowedRendererUrl,
+            backend: manager.getState(),
+            appVersion: app.getVersion(),
+            isPackaged,
+            dataDir,
+            logsDir,
+          },
+          null,
+          2
+        )}\n`,
+        "utf8"
+      );
+    } catch (error) {
+      logger.error(`Could not write E2E report: ${describeError(error)}`);
+    }
+  }
+
+  async function runE2e(): Promise<void> {
+    if (
+      !e2eReportPath ||
+      e2eStarted ||
+      smokeFinalized ||
+      !rendererReady ||
+      manager.getState().phase !== "ready"
+    ) {
+      return;
+    }
+    e2eStarted = true;
+    logger.info("E2E scenario starting");
+    let checks: E2eCheck[];
+    try {
+      const win = mainWindow;
+      if (!win || win.isDestroyed()) {
+        throw new Error("Main window is not available");
+      }
+      checks = await runRendererE2eScenario(win.webContents);
+    } catch (error) {
+      checks = [
+        { name: "E2E scenario startup", ok: false, detail: describeError(error) },
+      ];
+    }
+    const ok = checks.length > 0 && checks.every((item) => item.ok);
+    writeE2eReport(checks);
+    logger.info(`E2E scenario finished (ok=${ok}, checks=${checks.length})`);
+    setTimeout(() => {
+      void requestQuit("e2e-test", ok ? 0 : 1);
+    }, 250);
+  }
+
   manager.on("state-changed", (state: BackendState) => {
     const detail = state.failure ? ` (${state.failure.code}: ${state.failure.message})` : "";
     logger.info(`Backend state: ${state.phase}${detail}`);
     pushState();
     maybeWriteSmokeReport();
+    void runE2e();
 
     if (state.phase === "ready") {
       const client = manager.getClient();
@@ -384,6 +452,7 @@ async function run(): Promise<void> {
         rendererReady = true;
         logger.info("Renderer reported ready through IPC");
         maybeWriteSmokeReport();
+        void runE2e();
       }
     },
     saveCsv: saveCsvWithDialog,
@@ -412,12 +481,13 @@ async function run(): Promise<void> {
         allowRunningInsecureContent: false,
         webviewTag: false,
         spellcheck: false,
+        navigateOnDragDrop: false,
         devTools: !isPackaged,
       },
     });
 
     win.once("ready-to-show", () => {
-      if (!isSmokeTest && !win.isDestroyed()) {
+      if (!isSmokeTest && !isE2eTest && !win.isDestroyed()) {
         win.show();
       }
     });
@@ -447,6 +517,12 @@ async function run(): Promise<void> {
     };
     contents.on("will-navigate", blockForeignNavigation);
     contents.on("will-redirect", blockForeignNavigation);
+    contents.on("will-frame-navigate", (details) => {
+      if (!isAllowedRendererUrl(details.url, allowedRendererUrl)) {
+        logger.warn("Blocked a non-application frame navigation");
+        details.preventDefault();
+      }
+    });
     contents.on("will-attach-webview", (event) => {
       event.preventDefault();
     });
@@ -555,6 +631,23 @@ async function run(): Promise<void> {
   });
   defaultSession.setPermissionCheckHandler(() => false);
   defaultSession.setDevicePermissionHandler(() => false);
+
+  // Defense in depth in addition to the renderer CSP: the production renderer
+  // session cannot make any HTTP(S)/WebSocket request. During development only
+  // the local Vite server origin is reachable.
+  defaultSession.webRequest.onBeforeRequest((details, callback) => {
+    if (
+      isAllowedRendererRequestUrl(
+        details.url,
+        devRendererUrl ? `${devRendererUrl}/` : null
+      )
+    ) {
+      callback({});
+      return;
+    }
+    logger.warn(`Blocked a renderer network request (resourceType=${details.resourceType})`);
+    callback({ cancel: true });
+  });
 
   mainWindow = createWindow();
 

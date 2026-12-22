@@ -27,13 +27,14 @@ from app.api.routes import api_router
 from app.config import Settings
 from app.database import checkpoint_database, create_database_engine, create_session_factory
 from app.logging_config import configure_logging, reset_logging
+from app.middleware import RequestBodyLimitMiddleware
 from app.services.migration_service import run_migrations
 from app.services.queue_service import QueueService
 from app.services.settings_service import SettingsService
 from app.services.telegram_auth_service import ClientFactory, TelegramAuthService
 from app.workers.queue_worker import Clock, QueueWorker
 
-ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
+ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 
 QueueWorkerFactory = Callable[[QueueService, TelegramAuthService], QueueWorker]
 
@@ -173,6 +174,7 @@ def create_app(
     app.state.shutdown_event = None
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+    app.add_middleware(RequestBodyLimitMiddleware)
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -180,6 +182,16 @@ def create_app(
         response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        response.headers.setdefault(
+            "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
+        )
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), "
+            "microphone=(), payment=(), usb=()",
+        )
         return response
 
     app.include_router(api_router)

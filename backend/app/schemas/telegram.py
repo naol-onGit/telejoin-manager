@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 
 class TelegramAccountInfo(BaseModel):
@@ -30,8 +30,10 @@ class AuthStartRequest(BaseModel):
     backend then uses the encrypted credentials saved from the previous login.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     api_id: int | None = Field(default=None, ge=1, le=2_147_483_647)
-    api_hash: SecretStr | None = None
+    api_hash: SecretStr | None = Field(default=None, max_length=256)
     phone: str = Field(min_length=1, max_length=64)
 
 
@@ -44,11 +46,15 @@ class AuthStartResponse(BaseModel):
 
 
 class AuthVerifyCodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     code: str = Field(min_length=1, max_length=16)
 
 
 class AuthVerifyPasswordRequest(BaseModel):
-    password: SecretStr
+    model_config = ConfigDict(extra="forbid")
+
+    password: SecretStr = Field(min_length=1, max_length=256)
 
 
 class AuthVerifyResponse(BaseModel):

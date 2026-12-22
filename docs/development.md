@@ -21,6 +21,7 @@ Dependencies are installed one milestone at a time and pinned when first install
 | 5 | No new runtime dependencies. Link parsing, queue service, and history reuse Pydantic, SQLAlchemy, and the existing AES-256-GCM cipher (`SecretCipher`) |
 | 6 | No new runtime dependencies. The join engine and sequential queue worker reuse Telethon 1.46.0, SQLAlchemy, and asyncio |
 | 7 | No new runtime dependencies. Dashboard analytics, history search, settings, CSV export, and native notifications reuse FastAPI, SQLAlchemy, the existing `app_settings` table, Electron `Notification`/`dialog`, and the existing React/Tailwind/lucide stack |
+| 8 | No new runtime dependencies. Security hardening and the Electron E2E scenario reuse FastAPI, Electron `webRequest`, and Node's built-in test runner |
 
 PyInstaller and electron-builder are added in later milestones.
 
@@ -105,7 +106,7 @@ Run all backend tests from the repository root:
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-Expected final line: `206 passed, 1 warning` (one third-party deprecation warning from Starlette's TestClient is expected and harmless). The suite takes about two minutes because `test_run_backend.py` starts the real backend process several times.
+Expected final line: `211 passed, 1 warning` (one third-party deprecation warning from Starlette's TestClient is expected and harmless). The suite takes about two minutes because `test_run_backend.py` starts the real backend process several times.
 
 Run only the fast tests while developing:
 
@@ -113,7 +114,7 @@ Run only the fast tests while developing:
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q --ignore=backend\tests\test_run_backend.py
 ```
 
-Expected final line: `200 passed, 1 warning`. The Milestone 4–7 tests (`test_session_crypto.py`, `test_telegram_auth.py`, `test_queue_api.py`, `test_join_worker.py`, `test_m7_api.py`) need Windows because they use real DPAPI calls, and they never contact Telegram: fakes are injected through `create_app(...)` and the join worker uses protocol-shaped fake Telethon clients and a mutable clock.
+Expected final line: `205 passed, 1 warning`. The Milestone 4-8–7 tests (`test_session_crypto.py`, `test_telegram_auth.py`, `test_queue_api.py`, `test_join_worker.py`, `test_m7_api.py`) need Windows because they use real DPAPI calls, and they never contact Telegram: fakes are injected through `create_app(...)` and the join worker uses protocol-shaped fake Telethon clients and a mutable clock.
 
 To install the Milestone 4 backend dependencies on a fresh checkout:
 
@@ -131,7 +132,7 @@ backend\.venv\Scripts\python.exe -m pip freeze
 
 To try the backend by hand (manual environment-token mode), see section 8 of [backend.md](backend.md). It is not needed for normal development because the automated tests cover the same startup, health, and shutdown paths. Runtime data created by manual runs goes to `backend\.devdata\` and is ignored by Git.
 
-## 5. Verify Milestones 3–7 (desktop shell, Telegram auth, links, queue, join worker, analytics/settings/notifications)
+## 5. Verify Milestones 3-8 (desktop shell, Telegram auth, links, queue, join worker, analytics/settings/notifications, hardening)
 
 From the repository root:
 
@@ -142,17 +143,19 @@ backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
 npm run typecheck
 npm run test:unit
 npm run test:smoke
+npm run test:e2e
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
 Expected results:
 
 - `npm run typecheck` exits with code 0 and no output.
-- `npm run test:unit` prints `tests 74`, `pass 74`, `fail 0` (about 30 seconds; one test starts the real Python backend and restarts it). Includes backend client parsing for queue/history/settings/dashboard/export endpoints, explicit start/export/delete confirmation validation, notification watcher behavior, data-reset safety (including the child-process cwd sentinel), and preload channel sync.
+- `npm run test:unit` prints `tests 79`, `pass 79`, `fail 0` (about 30 seconds; one test starts the real Python backend and restarts it). Includes backend client parsing for queue/history/settings/dashboard/renderer network policy, export endpoints, explicit start/export/delete confirmation validation, notification watcher behavior, data-reset safety (including the child-process cwd sentinel), and preload channel sync.
 - `npm run test:smoke` runs two real Electron launches (hidden window, temporary data folder):
   - success path: `[smoke] PASSED: ready (version 0.1.0, schema 0001_initial, port <port>), graceful stop, no orphans`
   - failure path: `[smoke] PASSED: failure path OK (code exited_early, renderer ready, no orphans)`
-- Backend pytest prints `206 passed, 1 warning` (`200 passed, 1 warning` without the subprocess tests).
+- `npm run test:e2e` prints `[e2e] PASSED: 32 checks, backend ready, settings/queue/history/dashboard verified, no secret leakage, graceful stop, no orphans`.
+- Backend pytest prints `211 passed, 1 warning` (`205 passed, 1 warning` without the subprocess tests).
 
 Run the app manually:
 
@@ -173,6 +176,12 @@ Milestone 7 additions to try in the same run:
 - **Settings and theme:** open **Settings**, switch between System/Dark/Light, save, and confirm the theme changes and survives an app restart; toggle notification preferences and save.
 - **Native notifications:** with notifications enabled and the app running, complete a queue or trigger an attention status (for example a rate limit) and confirm a Windows notification appears with a masked label and no invite code. Automated tests never trigger real notifications.
 - **Delete all local data (destructive — test only with disposable data):** open the confirmation modal, verify the delete button stays disabled until the acknowledgment checkbox is checked, then confirm and check that the app exits and the data-directory contents were removed while a CSV exported elsewhere survives.
+
+Milestone 8 additions and QA:
+
+- Read [security.md](security.md) for the implemented controls and threat model, and [qa.md](qa.md) for the automated test matrix and the complete manual QA checklist.
+- The automated E2E scenario (`npm run test:e2e`) drives the real React UI and `window.telejoin` against the real backend: it verifies CSP/no-Node globals, blocked renderer network access, confirmation gates, strict IPC validation, settings round-trip, link preview/add/duplicate masking, history search/filter, dashboard updates, UI navigation/theme, no secret in logs or the data folder, and graceful shutdown with no orphans.
+- Manual security spot checks: confirm `/docs`, `/redoc`, and `/openapi.json` are unavailable, an untrusted `Host` header is rejected, logs contain no token/header/secret material, and the destructive delete-all confirmation stays disabled until acknowledged. Run destructive checks only with disposable data.
 
 Close the window to shut it down; check Task Manager (or `Get-Process python -ErrorAction SilentlyContinue`) and confirm no backend Python process remains. Manual runs store data in `%LOCALAPPDATA%\TeleJoinManager\`; remove that folder only if you do not need the data (or use **Settings → Delete all local data**).
 
@@ -224,5 +233,5 @@ Do **not** run these yet; they are listed to show the roadmap. Exact commands wi
 - Milestone 5 (done): link parser, queue/history endpoints, `SecretCipher`, IPC bridge, and Add links / Queue / History screens added with no new dependencies.
 - Milestone 6 (done): join engine, sequential queue worker, explicit start confirmation, live queue polling, and worker tests added with no new dependencies.
 - Milestone 7 (done): dashboard analytics, history search/filter, validated settings (theme and notification preferences), confirmed history/queue CSV export, native Windows notifications, and safe delete-all-local-data added with no new dependencies.
-- Milestone 8: security hardening and end-to-end QA; no new runtime framework is planned.
+- Milestone 8 (done): security hardening, request/transport/logging/schema safeguards, renderer network block, stronger data-reset validation, and the real Electron E2E scenario added with no new dependencies.
 - Milestone 9: install PyInstaller and electron-builder, build the backend executable and the NSIS installer, then test on a clean Windows machine or Windows Sandbox.

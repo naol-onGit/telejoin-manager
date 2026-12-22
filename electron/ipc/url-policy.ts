@@ -22,3 +22,52 @@ export function isAllowedRendererUrl(url: string, allowedUrl: string): boolean {
   }
   return url === allowedUrl;
 }
+
+const NETWORK_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
+
+/**
+ * Decides whether a request made by the renderer session may leave the
+ * machine. Non-network schemes (file, data, blob, devtools) are allowed.
+ * In production the renderer has no network access at all; during Vite
+ * development only the loopback dev server origin is allowed.
+ */
+export function isAllowedRendererRequestUrl(
+  url: string,
+  devRendererUrl: string | null
+): boolean {
+  if (!url) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (!NETWORK_PROTOCOLS.has(parsed.protocol)) {
+    return (
+      parsed.protocol === "file:" ||
+      parsed.protocol === "data:" ||
+      parsed.protocol === "blob:" ||
+      parsed.protocol === "devtools:"
+    );
+  }
+  if (!devRendererUrl) {
+    return false;
+  }
+  try {
+    const dev = new URL(devRendererUrl);
+    if (dev.protocol !== "http:" && dev.protocol !== "https:") {
+      return false;
+    }
+    const expectedProtocols =
+      dev.protocol === "https:" ? ["https:", "wss:"] : ["http:", "ws:"];
+    return (
+      expectedProtocols.includes(parsed.protocol) &&
+      parsed.hostname === dev.hostname &&
+      parsed.port === dev.port
+    );
+  } catch {
+    return false;
+  }
+}

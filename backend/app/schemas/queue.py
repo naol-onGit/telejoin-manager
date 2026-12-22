@@ -5,17 +5,21 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 
 class LinkBatchRequest(BaseModel):
     """Raw pasted text containing up to 50 Telegram links."""
+
+    model_config = ConfigDict(extra="forbid")
 
     text: str = Field(min_length=1, max_length=120_000)
 
 
 class QueueStartRequest(BaseModel):
     """Explicit confirmation before the account joins queued communities."""
+
+    model_config = ConfigDict(extra="forbid")
 
     confirmed: StrictBool = False
 

@@ -5,7 +5,10 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { describe, it } = require("node:test");
 
-const { isAllowedRendererUrl } = require("../dist-electron/ipc/url-policy.js");
+const {
+  isAllowedRendererRequestUrl,
+  isAllowedRendererUrl,
+} = require("../dist-electron/ipc/url-policy.js");
 const {
   validateDeleteAllLocalDataConfirmation,
   validateHistoryExportInput,
@@ -19,6 +22,49 @@ const FILE_URL = pathToFileURL(
   path.join(__dirname, "..", "frontend", "dist", "index.html")
 ).href;
 const DEV_URL = "http://127.0.0.1:5173/";
+
+describe("isAllowedRendererRequestUrl", () => {
+  it("blocks all network protocols for the production renderer", () => {
+    for (const url of [
+      "http://127.0.0.1:5173/",
+      "http://example.com/",
+      "https://api.telegram.org/",
+      "ws://127.0.0.1:5173/",
+      "wss://example.com/",
+    ]) {
+      assert.equal(isAllowedRendererRequestUrl(url, null), false, url);
+    }
+  });
+
+  it("allows local renderer document and asset protocols", () => {
+    for (const url of [
+      "file:///C:/app/frontend/dist/index.html",
+      "data:text/plain,hello",
+      "blob:null/1234",
+      "devtools://devtools/bundled/inspector.html",
+    ]) {
+      assert.equal(isAllowedRendererRequestUrl(url, null), true, url);
+    }
+    assert.equal(isAllowedRendererRequestUrl("javascript:alert(1)", null), false);
+    assert.equal(isAllowedRendererRequestUrl("not a url", null), false);
+  });
+
+  it("allows only the Vite dev origin and its WebSocket during development", () => {
+    const dev = "http://127.0.0.1:5173/";
+    assert.equal(isAllowedRendererRequestUrl("http://127.0.0.1:5173/src/main.tsx", dev), true);
+    assert.equal(isAllowedRendererRequestUrl("ws://127.0.0.1:5173/", dev), true);
+    for (const url of [
+      "http://127.0.0.1:5174/",
+      "http://localhost:5173/",
+      "https://127.0.0.1:5173/",
+      "ws://127.0.0.1:5174/",
+      "https://example.com/",
+      "ws://example.com/",
+    ]) {
+      assert.equal(isAllowedRendererRequestUrl(url, dev), false, url);
+    }
+  });
+});
 
 describe("validateQueueStartConfirmation", () => {
   it("accepts only the explicit boolean true", () => {
@@ -82,6 +128,7 @@ describe("validateHistoryExportInput", () => {
       { confirmed: true, query: "x".repeat(121) },
       { confirmed: true, eventType: "x".repeat(65) },
       { confirmed: true, eventType: [] },
+      { confirmed: true, extra: "nope" },
     ]) {
       const result = validateHistoryExportInput(value);
       assert.equal(result.ok, false);
@@ -141,6 +188,8 @@ describe("validateHistoryQuery", () => {
       { query: 3 },
       { eventType: "x".repeat(65) },
       { eventType: {} },
+      { limit: 10, unexpected: true },
+      { query: "x", result: [] },
     ]) {
       const result = validateHistoryQuery(value);
       assert.equal(result.ok, false, JSON.stringify(value));

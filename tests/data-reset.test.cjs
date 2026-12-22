@@ -52,6 +52,11 @@ describe("resetDataDirectory", () => {
       ".",
       "..",
       path.relative(process.cwd(), os.tmpdir()),
+      path.join(root, "Users"),
+      path.join(root, "Windows"),
+      path.join(root, "TeleJoinManager"),
+      path.join(root, "Users", "another-user"),
+      path.join(os.tmpdir(), "NotTeleJoinManager"),
     ]) {
       assert.equal(isSafeDataDirectory(unsafe), false, JSON.stringify(unsafe));
       assert.throws(
@@ -62,6 +67,43 @@ describe("resetDataDirectory", () => {
     }
     const safe = path.join(os.tmpdir(), "TeleJoinManager");
     assert.equal(isSafeDataDirectory(safe), true);
+  });
+
+  it("refuses a directory with a different basename even when it exists", () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "telejoin-reset-name-"));
+    const other = path.join(parent, "NotTeleJoinManager");
+    const sentinel = path.join(other, "keep-me.txt");
+    fs.mkdirSync(other, { recursive: true });
+    fs.writeFileSync(sentinel, "keep");
+    try {
+      assert.equal(isSafeDataDirectory(other), false);
+      assert.throws(() => resetDataDirectory(other), /unsafe data directory/);
+      assert.equal(fs.readFileSync(sentinel, "utf8"), "keep");
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a data directory reached through a symlink or junction", (t) => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "telejoin-reset-link-"));
+    const target = path.join(parent, "real-data");
+    const link = path.join(parent, "TeleJoinManager");
+    const sentinel = path.join(target, "keep-me.txt");
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(sentinel, "keep");
+    try {
+      try {
+        fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+      } catch (error) {
+        t.skip(`could not create symlink: ${error.message}`);
+        return;
+      }
+      assert.equal(isSafeDataDirectory(link), false);
+      assert.throws(() => resetDataDirectory(link), /unsafe data directory/);
+      assert.equal(fs.readFileSync(sentinel, "utf8"), "keep");
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
   });
 
   it("never deletes files in a child process working directory when given an empty path", () => {

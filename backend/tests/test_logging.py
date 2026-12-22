@@ -33,6 +33,7 @@ def test_log_file_is_json_lines_and_redacts_secrets(tmp_path: Path) -> None:
 
     raw = (log_dir / LOG_FILE_NAME).read_text(encoding="utf-8")
     assert SECRET not in raw
+    assert "token=" in raw
 
     records = _read_records(log_dir)
     assert len(records) == 2
@@ -61,6 +62,30 @@ def test_exception_text_is_redacted(tmp_path: Path) -> None:
     assert "exception" in records[0]
     assert REDACTED in str(records[0]["exception"])
     assert "RuntimeError" in str(records[0]["exception"])
+
+
+def test_private_invite_links_are_redacted_from_logs(tmp_path: Path) -> None:
+    log_dir = tmp_path / "logs"
+    invite_code = "AbCdEf123456"
+    configure_logging(log_dir, "DEBUG", secrets=[SECRET], console=False)
+    try:
+        logger = logging.getLogger("telejoin.test")
+        logger.warning(
+            "Failed link https://t.me/+%s and https://t.me/joinchat/%s and tg://join?invite=%s",
+            invite_code,
+            invite_code,
+            invite_code,
+        )
+    finally:
+        reset_logging()
+
+    raw = (log_dir / LOG_FILE_NAME).read_text(encoding="utf-8")
+    assert invite_code not in raw
+    assert "https://t.me/+" not in raw
+    assert "joinchat/" not in raw
+    assert "tg://join?invite=" not in raw
+    records = _read_records(log_dir)
+    assert records[0]["message"].count(REDACTED) == 3
 
 
 def test_empty_secrets_are_ignored(tmp_path: Path) -> None:

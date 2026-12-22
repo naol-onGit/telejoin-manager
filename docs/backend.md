@@ -1,6 +1,6 @@
 # Backend Guide (Milestones 2–7)
 
-**Status:** Milestone 7 complete
+**Status:** Milestone 8 complete
 **Current scope:** Local FastAPI server, per-launch token authentication, configuration, logging, SQLite, Alembic migrations, pre-migration backups, encrypted Telethon personal-account authentication, Telegram link parsing, a persistent queue with lifecycle controls and history, a sequential Telethon joining engine with explicit start confirmation, membership verification, `FloodWait` scheduling, and crash/shutdown recovery, plus dashboard analytics, history search, validated app settings, and confirmed CSV exports.
 
 The backend now joins public groups/channels and private invitation links through one in-process worker that uses the saved Telethon session. The queue never starts automatically on launch, and every start requires explicit confirmation. Theme and notification preferences are stored locally, and CSV exports are built only after explicit confirmation (queue export includes plaintext invitation links by design).
@@ -18,7 +18,8 @@ backend/
 │   ├── __init__.py                 Package version (__version__ = "0.1.0")
 │   ├── config.py                   Settings loaded from TELEJOIN_* environment variables
 │   ├── paths.py                    Locates resources in source and PyInstaller builds
-│   ├── logging_config.py           Rotating JSON file logging + secret redaction
+│   ├── logging_config.py           Rotating JSON file logging + secret/invite redaction
+│   ├── middleware.py               ASGI request-body size limit (1 MiB, declared and streamed)
 │   ├── database.py                 Async SQLite engine, PRAGMAs, session factory
 │   ├── main.py                     create_app() factory and lifespan
 │   ├── api/
@@ -50,7 +51,7 @@ backend/
 │   ├── script.py.mako              Revision template
 │   └── versions/
 │       └── 0001_initial_schema.py  Initial schema (already contains queue and activity tables)
-└── tests/                          Automated tests (206 tests)
+└── tests/                          Automated tests (211 tests)
 ```
 
 ## 2. Configuration
@@ -157,10 +158,12 @@ Hardening already in place:
 - Binds `127.0.0.1` only, never `0.0.0.0`.
 - Ephemeral port chosen by the operating system for every launch.
 - Interactive docs disabled: `/docs`, `/redoc`, and `/openapi.json` return `404`.
-- `TrustedHostMiddleware` allows only `127.0.0.1`, `localhost`, and `testserver` (the last one for tests).
-- Responses include `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
+- `TrustedHostMiddleware` allows only `127.0.0.1` and `localhost` (the test-only `testserver` host was removed; tests use `http://127.0.0.1`).
+- Responses include `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, and a restrictive `Permissions-Policy`.
 - No CORS middleware, so browser pages cannot read responses cross-origin.
-- Uvicorn `Server` header and date header disabled at runtime.
+- Request bodies are capped at 1 MiB by `RequestBodyLimitMiddleware` (both `Content-Length` and streamed bodies); oversized requests return `413 {"detail":"Request body is too large"}`.
+- Request schemas use `extra="forbid"` and strict confirmations, so unexpected fields are rejected with `422`.
+- Uvicorn `Server` header, date header, and proxy-header handling disabled at runtime (`proxy_headers=False`).
 - Access logs contain only method, path, and status, never headers.
 
 ## 4b. Link parsing, queue, and history API (Milestone 5)
@@ -335,7 +338,7 @@ Configured by `configure_logging()` during application startup:
 - File: `<data_dir>\logs\backend.log`, JSON lines with UTC timestamp, level, logger, message, and optional exception/stack.
 - Rotation: 1,000,000 bytes per file, 3 backup files.
 - Console: human-readable lines on **stderr** (stdout stays clean for JSON events).
-- Redaction: the current API token and any explicitly supplied secrets are replaced with `[REDACTED]` in messages, exceptions, and stack text.
+- Redaction: the current API token and any explicitly supplied secrets are replaced with `[REDACTED]` in messages, exceptions, and stack text. Private invitation patterns (`https://t.me/+...`, `joinchat/...`, `telegram.me`/`telegram.dog` forms, and `tg://join?invite=...`) are also redacted before writing.
 - Third-party loggers (`aiosqlite`, `asyncio`, `h11`, `httpcore`, `httpx`, `sqlalchemy.engine`, `sqlalchemy.pool`, `telethon`) are held at `WARNING` so bound SQL parameters (usernames, fingerprints) never reach the log file even when `TELEJOIN_LOG_LEVEL=DEBUG`.
 - Queue activity messages never include private invite hashes or raw invite URLs; public links are stored in SQLite but only masked review text is returned for private invites.
 - `reset_logging()` removes and closes TeleJoin's handlers at shutdown, including when startup fails.
@@ -356,7 +359,7 @@ py -3.14 -m venv backend\.venv
 backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
 ```
 
-Run the tests (206 tests, about two minutes because process tests start the real backend):
+Run the tests (211 tests, about two minutes because process tests start the real backend):
 
 ```powershell
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q
@@ -444,12 +447,12 @@ This mirrors what Electron main will do in Milestone 3.
 | Test file | What it verifies |
 |---|---|
 | `test_config.py` | Environment loading, directory layout, token and backup bounds, secret masking |
-| `test_logging.py` | JSON log format, rotation handler setup, redaction in messages and exceptions, third-party loggers quiet at DEBUG (no SQL parameter leaks) |
+| `test_logging.py` | JSON log format, rotation handler setup, redaction in messages, arguments and exceptions, invitation URL/hash redaction, third-party loggers quiet at DEBUG (no SQL parameter leaks) |
 | `test_database.py` | PRAGMAs, defaults, cascade delete, CHECK constraints, unique fingerprint, single account row, graceful-shutdown WAL checkpoint |
 | `test_backup_service.py` | Online backup contents, timestamp naming, collisions, rotation, unrelated files |
 | `test_migrations.py` | Fresh migration, idempotent rerun, backup before migrating an existing database, downgrade/re-upgrade, backup retention |
 | `test_security.py` | Token generation and constant-time matching |
-| `test_api.py` | 401 handling, health payload, security headers, disabled docs, trusted host, shutdown endpoint, startup failure logging, data persistence across restart |
+| `test_api.py` | 401 handling, health payload, strengthened security headers, disabled docs, trusted host (including rejection of `testserver`), 1 MiB body limit for declared and streamed bodies, unknown-field rejection, shutdown endpoint, startup failure logging, data persistence across restart |
 | `test_run_backend.py` | Real subprocess: handshake errors, ready event, health via HTTP, graceful shutdown exit code 0, stdin-close shutdown and port release, env-token dev mode |
 | `test_session_crypto.py` | DPAPI-wrapped key reuse, AES-GCM roundtrip, purpose binding, tamper detection, missing key never replaced, session/credential stores, corrupted files, atomic writes leave no temp files |
 | `test_telegram_auth.py` | Token protection on Telegram routes, validation, code send and phone masking, encrypted persistence (plaintext absent from disk), saved credential reuse, 2FA flow, wrong code retry, FloodWait surfaced with `retry_after`, cancel, logout revocation and cleanup, account verify success and revoked session, missing session file marks unauthorized, secrets absent from logs, account survives restart. Uses a protocol-shaped fake Telethon client; no network access |
@@ -460,7 +463,6 @@ This mirrors what Electron main will do in Milestone 3.
 
 ## 10. Not implemented yet
 
-- Security hardening pass and end-to-end tests (Milestone 8)
 - PyInstaller spec and NSIS installer (Milestone 9)
 
 Electron integration (implemented in Milestone 3 — see [desktop.md](desktop.md)):

@@ -1,6 +1,6 @@
-# Desktop Guide (Milestones 3–7)
+# Desktop Guide (Milestones 3-8)
 
-**Status:** Milestone 7 complete
+**Status:** Milestone 8 complete
 **Scope:** Electron main process, secure preload bridge, validated IPC, backend process supervision, React startup/diagnostics/dashboard shell, dashboard analytics, Telegram account sign-in screen, Add links review screen, persistent queue screen with explicit start confirmation, live progress and warned CSV export, history screen with search/filter/export, settings screen with theme, notification preferences and confirmed local-data deletion, native Windows notifications, and automated tests.
 
 The renderer only displays real backend state and queue/history data returned by the local backend. Starting the queue sends confirmed join requests sequentially through the local backend; the UI asks for explicit confirmation first and then polls the queue while it is running. Electron main watches queue transitions and raises native Windows notifications according to the saved preferences, without exposing any filesystem or shell capability to the renderer.
@@ -42,7 +42,8 @@ Renderer (frontend/, React + TypeScript + Tailwind, sandboxed)
 | `electron/preload.ts` | `contextBridge.exposeInMainWorld("telejoin", ...)`; no imports besides `electron` |
 | `electron/ipc/channels.ts` | IPC channel name constants |
 | `electron/ipc/register-ipc.ts` | `ipcMain.handle` handlers, sender validation, Telegram/queue/history/settings input validation, confirmation gates for start/export/delete |
-| `electron/ipc/url-policy.ts` | Pure renderer URL allow rule (no Electron imports, unit tested in Node) |
+| `electron/ipc/url-policy.ts` | Pure renderer URL and network-request allow rules (no Electron imports, unit tested in Node) |
+| `electron/e2e.ts` | Unpackaged E2E scenario executed inside the sandboxed renderer against the real preload/IPC/backend stack |
 | `electron/notifications.ts` | `QueueNotificationWatcher`: polls queue/settings, detects completion/pause/attention transitions, respects preferences, uses safe labels |
 | `electron/data-reset.ts` | Pure-safe `isSafeDataDirectory` / `resetDataDirectory` validation and children-only deletion |
 | `electron/backend/types.ts` | `BackendState`, `BackendFailure`, `AppStatePayload` |
@@ -67,10 +68,10 @@ Compiled preload files live in the repository root `dist-electron\` (ignored by 
 
 ## 3. Window and renderer hardening
 
-- `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `nodeIntegrationInWorker: false`, `nodeIntegrationInSubFrames: false`, `webviewTag: false`, `webSecurity: true`, `allowRunningInsecureContent: false`.
+- `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `nodeIntegrationInWorker: false`, `nodeIntegrationInSubFrames: false`, `webviewTag: false`, `webSecurity: true`, `allowRunningInsecureContent: false`, `navigateOnDragDrop: false`.
 - `devTools` is enabled only in unpackaged builds.
 - `setWindowOpenHandler` denies every new window, including for any web contents created later.
-- `will-navigate` and `will-redirect` block any URL that is not the single allowed renderer URL (dev server origin, or the exact `index.html` file URL).
+- `will-navigate`, `will-redirect`, and `will-frame-navigate` block any URL that is not the single allowed renderer URL (dev server origin, or the exact `index.html` file URL).
 - `will-attach-webview` is prevented.
 - Session permission requests, permission checks, and device permissions all return `false` (no camera, microphone, notifications, geolocation, USB, etc.).
 - The application menu is removed.
@@ -78,6 +79,7 @@ Compiled preload files live in the repository root `dist-electron\` (ignored by 
   - **Production:** `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
   - **Development:** adds `'unsafe-inline'` scripts and `ws://127.0.0.1:5173` for Vite's React refresh and HMR only.
 - The renderer makes no network requests. All backend access goes through IPC, so the production CSP forbids connections entirely.
+- Defense in depth behind the CSP: `session.defaultSession.webRequest.onBeforeRequest` cancels every `http:`, `https:`, `ws:`, and `wss:` request in production. During development only the Vite origin and its matching local WebSocket are allowed.
 
 ## 4. Preload API and IPC
 
@@ -214,7 +216,7 @@ If Electron crashes or is killed, the OS closes the stdin pipe and the backend's
 
 ### Delete all local data
 
-`settings.deleteAllLocalData(true)` (only after the Settings modal's acknowledgment checkbox) runs `deleteAllLocalData()` in main: stop the notification watcher, `manager.stop()`, `session.defaultSession.clearStorageData()` / `clearCache()`, then `resetDataDirectory(dataDir)`. `isSafeDataDirectory` rejects non-strings, empty/whitespace/relative paths, drive roots, the user's home directory, and shallow paths before any resolution; `resetDataDirectory` validates the raw argument before `path.resolve` (so an empty path can never resolve to the working directory), removes only direct children of the application data directory (symlinks unlinked, directories recursively), and returns counts. Main sets a pending-reset flag, schedules `requestQuit("delete-all-data")`, and the shutdown path runs one final cleanup pass before `app.exit(0)`. CSV files saved elsewhere are untouched. A missing data directory is treated as empty.
+`settings.deleteAllLocalData(true)` (only after the Settings modal's acknowledgment checkbox) runs `deleteAllLocalData()` in main: stop the notification watcher, `manager.stop()`, `session.defaultSession.clearStorageData()` / `clearCache()`, then `resetDataDirectory(dataDir)`. `isSafeDataDirectory` rejects non-strings, empty/whitespace/relative paths, drive roots, the user's home directory, ancestors of the home directory, shallow paths, paths whose basename is not exactly `TeleJoinManager`, and an existing target that is a symlink/junction or not a directory; `resetDataDirectory` validates the raw argument before `path.resolve` (so an empty path can never resolve to the working directory), removes only direct children of the application data directory (symlinks unlinked, directories recursively), and returns counts. Main sets a pending-reset flag, schedules `requestQuit("delete-all-data")`, and the shutdown path runs one final cleanup pass before `app.exit(0)`. CSV files saved elsewhere are untouched. A missing data directory is treated as empty.
 
 ## 7. Data locations at runtime
 
@@ -273,6 +275,7 @@ Notification bodies use the community title when known or the item's safe displa
 | `npm run dev` | Runs Vite on `127.0.0.1:5173` and, once it responds, builds Electron and launches it with `VITE_DEV_SERVER_URL` |
 | `npm run test:unit` | Builds Electron code, then `node --test` on `tests/backend-*.test.cjs`, `tests/electron-preload.test.cjs`, `tests/electron-ipc.test.cjs`, `tests/notifications.test.cjs`, and `tests/data-reset.test.cjs` |
 | `npm run test:smoke` | Builds everything, then runs the real Electron smoke test for the success path and the failure path |
+| `npm run test:e2e` | Builds everything, then runs `tests/electron-e2e.cjs`: real Electron + real backend scenario driving the preload bridge and React UI, then scanning logs/data for secrets and orphans |
 
 `npm run dev` only allows a loopback `http://127.0.0.1:<port>` value in `VITE_DEV_SERVER_URL`; anything else is ignored and the built `frontend/dist/index.html` is loaded instead.
 
@@ -284,16 +287,20 @@ Notification bodies use the community title when known or the item's safe displa
 | `tests/backend-client.test.cjs` | Token header (never URL), health parsing and normalization, non-200 and malformed bodies, shutdown POST; Telegram methods: status parsing, snake_case auth payloads, code/password endpoints, structured FloodWait errors, connection failure errors, cancel/logout endpoints, malformed success payload rejection; queue methods: GET queue parsing, preview/add POST bodies, start confirmation body (`confirmed: true/false`), lifecycle/retry/remove/clear endpoints, structured errors, invalid ID rejection without fetch, malformed payload rejection; history method: default and explicit paging, search filters as query parameters, invalid query rejection; settings/dashboard methods: snake_case conversion, malformed payload rejection, settings pre-validation; export methods: confirmed history/queue exports, rejection of unknown fields/filters and unsafe filenames |
 | `tests/backend-manager.test.cjs` | Real Python backend: handshake, health, files created, token absent from logs, graceful stop, process gone, restart. Failure modes: locator, spawn, early exit with code, `startup_failed` event, startup timeout + kill + token redaction, unhealthy health endpoint. Fake backend: stdin handshake contents, env token stripping, shutdown endpoint, crash detection, retry |
 | `tests/electron-preload.test.cjs` | Compiled preload only requires `electron`, channel names match `channels.ts`, exposes `telejoin` via `contextBridge`, channels are unique and namespaced (`system:` / `telegram:` / `queue:` / `history:` / `dashboard:` / `settings:`), queue start forwards the confirmation boolean to `queue:start`, export and delete confirmations are forwarded explicitly |
-| `tests/electron-ipc.test.cjs` | Renderer URL allow rule: exact file URL in production, same loopback origin in development, rejects other ports, lookalike hosts, credentials tricks, `javascript:`, `data:`, `file:` and malformed URLs; queue start/export and delete-all confirmations accept only boolean `true`; history export input and settings update validation; history query defaults, filters and paging validation |
+| `tests/electron-ipc.test.cjs` | Renderer URL allow rule and network-request policy (all network protocols blocked in production, only the Vite origin/WebSocket in development, local document/asset schemes allowed); queue start/export and delete-all confirmations accept only boolean `true`; history export input and settings update validation; history query defaults, filters, unknown-field rejection and paging validation |
 | `tests/notifications.test.cjs` | First snapshot seeds without notifying; completion, attention statuses, new rate-limit retry times, queue pause, preference toggles disabled, safe labels never private hashes, backend errors ignored |
-| `tests/data-reset.test.cjs` | Removes every child while keeping the data directory and siblings, missing directory treated as empty, rejects unsafe/relative/empty paths without touching cwd, child-process cwd sentinel proves an empty path never deletes files in the process working directory |
+| `tests/data-reset.test.cjs` | Removes every child while keeping the data directory and siblings, missing directory treated as empty, rejects unsafe/relative/empty paths, shallow/ancestor paths, wrong basenames, symlinks/junctions without touching targets or cwd, child-process cwd sentinel proves an empty path never deletes files in the process working directory |
 | `tests/electron-smoke.cjs` | Real Electron. Success path: backend ready, renderer loaded and called IPC, dashboard state valid, database/log files exist, Electron log shows readiness and graceful shutdown, backend log shows database ready and graceful stop, backend PID dead and no process references the data folder after exit. Failure path (`--failure`): broken backend yields exit code 1, report with `exited_early`, diagnostics content, and no orphans |
 
-`npm run test:unit` runs 74 tests (all passing); the manager's real-backend test and the two smoke runs take several seconds each because the Python venv starts slowly inside OneDrive.
+`tests/electron-e2e.cjs` (with `electron/e2e.ts`) runs the real built Electron app against the real Python backend in an unpackaged temporary data folder: preload allowlist, no Node globals, CSP and blocked renderer network fetch, dashboard render, ready state, confirmation gates, strict IPC rejection, settings round-trip, link preview/add/duplicate masking, history filter/search, dashboard analytics updates, item removal, React sidebar navigation and theme application, secret scan of the entire data folder and logs, graceful shutdown, and orphan check.
 
-## 11. Smoke-test mode
+`npm run test:unit` runs 79 tests (all passing); the manager's real-backend test and the two smoke runs take several seconds each because the Python venv starts slowly inside OneDrive.
 
-Only active in unpackaged builds when `TELEJOIN_SMOKE_REPORT` is set. The window stays hidden. Once the renderer has called `system:get-state` over IPC and the backend is `ready` or `failed`, main writes a JSON report to that path and performs the normal graceful shutdown, exiting with code 0 (ready) or 1 (failed). `tests/electron-smoke.cjs` orchestrates this, verifies exit codes, report contents, log files, dead PIDs, and runs a PowerShell `Win32_Process` check to be sure nothing still references the temporary data folder.
+## 11. Smoke-test and E2E modes
+
+E2E mode is only active in unpackaged builds when `TELEJOIN_E2E_REPORT` is set. Once the renderer is ready and the backend is `ready`, main runs the scenario exported from `electron/e2e.ts` inside the sandboxed renderer via `executeJavaScript`, writes a JSON report with every check name/result plus backend state, logs `E2E scenario finished (ok=...)`, and exits with the scenario status. `tests/electron-e2e.cjs` launches Electron, supplies a temporary `TeleJoinManager` data folder, and validates the report, logs, secret absence, dead backend PID, and no PowerShell-visible orphan processes.
+
+Smoke mode is only active in unpackaged builds when `TELEJOIN_SMOKE_REPORT` is set. The window stays hidden. Once the renderer has called `system:get-state` over IPC and the backend is `ready` or `failed`, main writes a JSON report to that path and performs the normal graceful shutdown, exiting with code 0 (ready) or 1 (failed). `tests/electron-smoke.cjs` orchestrates this, verifies exit codes, report contents, log files, dead PIDs, and runs a PowerShell `Win32_Process` check to be sure nothing still references the temporary data folder.
 
 ## 12. Troubleshooting (development)
 
@@ -305,5 +312,4 @@ Only active in unpackaged builds when `TELEJOIN_SMOKE_REPORT` is set. The window
 
 ## 13. Not implemented yet (later milestones)
 
-- Security review and end-to-end QA (Milestone 8)
 - PyInstaller backend bundle, electron-builder + NSIS installer, code signing decision (Milestone 9). `backend-locator.ts` already expects `resources\backend\telejoin-backend.exe` and `main.ts` loads `frontend\dist\index.html` relative to the app path; Milestone 9 will finalize packaging paths.

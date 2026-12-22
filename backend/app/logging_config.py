@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 from collections.abc import Iterable
 from datetime import datetime, timezone
@@ -36,9 +37,21 @@ QUIET_LOGGERS = (
 )
 
 
+# Defense in depth: even if a private invitation URL or invite hash is ever
+# passed to a logger by mistake, its secret portion is removed before writing.
+_INVITE_REDACTION_PATTERNS = (
+    re.compile(
+        r"(?i)\b(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/(?:\+|joinchat/)[A-Za-z0-9_-]+"
+    ),
+    re.compile(r"(?i)\btg://join\?invite=[A-Za-z0-9_-]+"),
+)
+
+
 def _redact(text: str, secrets: tuple[str, ...]) -> str:
     for secret in secrets:
         text = text.replace(secret, REDACTED)
+    for pattern in _INVITE_REDACTION_PATTERNS:
+        text = pattern.sub(REDACTED, text)
     return text
 
 

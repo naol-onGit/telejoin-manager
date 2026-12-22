@@ -65,6 +65,69 @@ def test_security_headers_are_present(api, token: str) -> None:
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["cross-origin-resource-policy"] == "same-origin"
+    assert response.headers["content-security-policy"] == "default-src 'none'; frame-ancestors 'none'"
+    assert "camera=()" in response.headers["permissions-policy"]
+
+
+def test_oversized_request_body_is_rejected(api, token: str) -> None:
+    client, _settings, _app = api
+    headers = {TOKEN_HEADER_NAME: token}
+
+    response = client.post(
+        "/api/v1/queue/links/preview",
+        headers=headers,
+        content=b"x" * (1_048_576 + 1),
+    )
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Request body is too large"}
+
+
+def test_oversized_streamed_request_body_is_rejected(api, token: str) -> None:
+    client, _settings, _app = api
+    headers = {TOKEN_HEADER_NAME: token}
+
+    def chunks():
+        yield b"x" * 600_000
+        yield b"x" * 600_000
+
+    response = client.post(
+        "/api/v1/queue/links/preview",
+        headers=headers,
+        content=chunks(),
+    )
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Request body is too large"}
+
+
+def test_valid_request_body_within_limit_is_processed(api, token: str) -> None:
+    client, _settings, _app = api
+
+    response = client.post(
+        "/api/v1/queue/links/preview",
+        headers={TOKEN_HEADER_NAME: token},
+        json={"text": "https://t.me/telejoin_security_check"},
+    )
+    assert response.status_code == 200
+
+
+def test_unknown_request_fields_are_rejected(api, token: str) -> None:
+    client, _settings, _app = api
+
+    response = client.post(
+        "/api/v1/queue/links/preview",
+        headers={TOKEN_HEADER_NAME: token},
+        json={"text": "https://t.me/telejoin_security_check", "unexpected": True},
+    )
+    assert response.status_code == 422
+
+    start = client.post(
+        "/api/v1/queue/start",
+        headers={TOKEN_HEADER_NAME: token},
+        json={"confirmed": True, "unexpected": True},
+    )
+    assert start.status_code == 422
 
 
 def test_interactive_docs_are_disabled(api, token: str) -> None:
@@ -85,12 +148,12 @@ def test_unknown_route_returns_404(api, token: str) -> None:
 def test_untrusted_host_header_is_rejected(api, token: str) -> None:
     client, _settings, _app = api
 
-    response = client.get(
-        "/api/v1/health",
-        headers={TOKEN_HEADER_NAME: token, "host": "evil.example"},
-    )
-
-    assert response.status_code == 400
+    for host in ("evil.example", "testserver"):
+        response = client.get(
+            "/api/v1/health",
+            headers={TOKEN_HEADER_NAME: token, "host": host},
+        )
+        assert response.status_code == 400, host
 
 
 def test_shutdown_requires_token(api) -> None:

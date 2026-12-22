@@ -15,7 +15,8 @@
     "dev:electron": "npm run build:electron && wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .",
     "dev": "concurrently -k -n renderer,electron -c cyan,magenta \"npm:dev:renderer\" \"npm:dev:electron\"",
     "test:unit": "npm run build:electron && node --test tests/backend-locator.test.cjs tests/backend-client.test.cjs tests/backend-manager.test.cjs tests/electron-preload.test.cjs tests/electron-ipc.test.cjs tests/notifications.test.cjs tests/data-reset.test.cjs",
-    "test:smoke": "npm run build && node tests/electron-smoke.cjs && node tests/electron-smoke.cjs --failure"
+    "test:smoke": "npm run build && node tests/electron-smoke.cjs && node tests/electron-smoke.cjs --failure",
+    "test:e2e": "npm run build && node tests/electron-e2e.cjs"
   },
   "engines": {
     "node": ">=24.13.0 <25",

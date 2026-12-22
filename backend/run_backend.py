@@ -296,6 +296,7 @@ def main() -> int:
             lifespan="on",
             server_header=False,
             date_header=False,
+            proxy_headers=False,
             workers=1,
         )
         server = BackendServer(config, app, port, watch_stdin=watch_stdin)

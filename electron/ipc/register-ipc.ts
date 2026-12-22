@@ -178,6 +178,9 @@ export function validateHistoryExportInput(
       "CSV files are plaintext files saved on this computer outside the application data folder."
     );
   }
+  if (Object.keys(raw).some((key) => !["confirmed", "query", "eventType"].includes(key))) {
+    return invalidInput("The history export request contains an unknown field.");
+  }
   const query = raw.query;
   const eventType = raw.eventType;
   if (
@@ -263,6 +266,13 @@ function readHistoryQuery(
     return { limit: 50, offset: 0 };
   }
   if (!isRecord(value)) {
+    return null;
+  }
+  if (
+    Object.keys(value).some(
+      (key) => !["limit", "offset", "query", "eventType"].includes(key)
+    )
+  ) {
     return null;
   }
   const limit = value.limit === undefined ? 50 : value.limit;
