@@ -1,9 +1,9 @@
-# Backend Guide (Milestones 2–7)
+# Backend Guide (Milestones 2–9)
 
-**Status:** Milestone 8 complete
-**Current scope:** Local FastAPI server, per-launch token authentication, configuration, logging, SQLite, Alembic migrations, pre-migration backups, encrypted Telethon personal-account authentication, Telegram link parsing, a persistent queue with lifecycle controls and history, a sequential Telethon joining engine with explicit start confirmation, membership verification, `FloodWait` scheduling, and crash/shutdown recovery, plus dashboard analytics, history search, validated app settings, and confirmed CSV exports.
+**Status:** Milestone 9 complete
+**Current scope:** Local FastAPI server, per-launch token authentication, configuration, logging, SQLite, Alembic migrations, pre-migration backups, encrypted Telethon personal-account authentication, Telegram link parsing, a persistent queue with lifecycle controls and history, a sequential Telethon joining engine with explicit start confirmation, membership verification, `FloodWait` scheduling, and crash/shutdown recovery, dashboard analytics, history search, validated app settings, confirmed CSV exports, and the PyInstaller one-directory backend bundle used by the Windows installer.
 
-The backend now joins public groups/channels and private invitation links through one in-process worker that uses the saved Telethon session. The queue never starts automatically on launch, and every start requires explicit confirmation. Theme and notification preferences are stored locally, and CSV exports are built only after explicit confirmation (queue export includes plaintext invitation links by design).
+The backend joins public groups/channels and private invitation links through one in-process worker that uses the saved Telethon session. The queue never starts automatically on launch, and every start requires explicit confirmation. Theme and notification preferences are stored locally, and CSV exports are built only after explicit confirmation (queue export includes plaintext invitation links by design).
 
 ## 1. Module map
 
@@ -13,6 +13,8 @@ backend/
 ├── alembic.ini                     Alembic settings for developer CLI use
 ├── requirements.txt                Pinned runtime dependencies
 ├── requirements-dev.txt            Pinned test dependencies
+├── requirements-build.txt          Build-only dependencies (PyInstaller 6.22.3)
+├── telejoin-backend.spec           PyInstaller one-directory bundle definition
 ├── pytest.ini                      Pytest and pytest-asyncio configuration
 ├── app/
 │   ├── __init__.py                 Package version (__version__ = "0.1.0")
@@ -365,7 +367,7 @@ Run the tests (211 tests, about two minutes because process tests start the real
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-Run only fast unit tests while developing (200 tests):
+Run only fast unit tests while developing (205 tests):
 
 ```powershell
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q --ignore=backend\tests\test_run_backend.py
@@ -440,9 +442,34 @@ $pipe.WaitForExit(15000)
 $pipe.ExitCode
 ```
 
-This mirrors what Electron main will do in Milestone 3.
+This mirrors what Electron main does in the desktop app.
 
-## 9. Test coverage in this milestone
+## 9. Packaging the backend (Milestone 9)
+
+The release backend is built with PyInstaller from `backend\telejoin-backend.spec` into a **one-directory** bundle:
+
+```powershell
+Set-Location "C:\Users\naoly\OneDrive\Documents\Default Project"
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-build.txt
+npm run build:backend
+```
+
+Equivalent direct command:
+
+```powershell
+backend\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean backend\telejoin-backend.spec --distpath backend\build\dist --workpath backend\build\work
+```
+
+Output: `backend\build\dist\telejoin-backend\telejoin-backend.exe` plus its `_internal\` directory (ignored by Git). Packaging details:
+
+- `console=True` is intentional: Electron communicates with the backend over stdin/stdout for the launch handshake and ready events, and keeps the process window hidden with `windowsHide: true`.
+- `backend\migrations` is bundled as real data files at `migrations\`, and `app.paths.get_migrations_dir()` resolves them under `sys._MEIPASS` in a frozen build. `collect_data_files("certifi")` bundles the CA certificates used for TLS to Telegram.
+- Hidden imports include `aiosqlite`, `sqlalchemy.dialects.sqlite.aiosqlite`, Uvicorn's auto-selected loop/protocol/lifespan modules, and `collect_submodules("app")`; `pytest` and `tkinter` are excluded. UPX is disabled.
+- electron-builder copies the bundle to `resources\backend\` inside the installed app (`resources\backend\telejoin-backend.exe` and `resources\backend\_internal\`). The executable is unsigned and shares the application icon.
+- `electron/backend/backend-locator.ts` resolves `process.resourcesPath\backend\telejoin-backend.exe` in packaged builds; `TELEJOIN_PYTHON`/venv resolution is used only in development.
+- The packaged backend was verified directly with the stdin handshake: ready event, authenticated health (`status = ok`, schema `0001_initial`), `/docs` 404, queue API 200, graceful shutdown 202, exit code 0, database/log creation, bundled migrations present, and no token in logs. The automated `test_run_backend.py` suite continues to exercise the development `run_backend.py` entry point.
+
+## 10. Test coverage in this milestone
 
 | Test file | What it verifies |
 |---|---|
@@ -461,9 +488,9 @@ This mirrors what Electron main will do in Milestone 3.
 | `test_join_worker.py` | Windows DPAPI guard; fake Telethon protocol tests for public resolution (non-group, basic chat, already member, confirmation, WebView, unconfirmed retry, FloodWait, fatal auth, RPC/timeout) and private invites (`ChatInviteAlready`, `ChatInvite`, `ChatInvitePeek`, `request_needed`, `InviteRequestSent`, WebView, expired/invalid, unconfirmed retry); error mapping including `AuthKeyNotFound`; real worker tests for confirmation gating, pause/stop finishing an in-flight call before the next item, resume/restart, rate-limit scheduling holding later items until due and retrying earlier first, fatal auth and pre-join session rejection pausing and invalidating the account, network connect failure pausing without invalidating, crash recovery verifying membership before retry, graceful shutdown ordering and WAL-safe outcome, unstarted claim release restoring attempt count; API integration through the real worker verifying sequential completion and absence of invite hashes from API/DB/logs |
 | `test_m7_api.py` | Windows DPAPI guard; token protection on dashboard/settings/export routes; settings defaults, round-trip persistence, invalid stored JSON fallback, strict validation and unknown-field rejection; dashboard analytics counts, success rate (including zero-outcome `null`), needs-attention, 7-day totals, recent events and last activity; history search (message/event type/details, wildcard escaping) and event-type filtering with pagination; history CSV export confirmation gating, columns, formula-injection sanitization, filter application and exclude-invite behavior; queue CSV export confirmation gating, decrypted private links, `includes_plaintext_invites`, truncation flag, missing-key `storage_error` and formula sanitization |
 
-## 10. Not implemented yet
+## 11. Not implemented yet
 
-- PyInstaller spec and NSIS installer (Milestone 9)
+- Code signing for the backend executable and installer, and automatic updates (Milestone 9 ships an unsigned installer with a SHA-256 checksum).
 
 Electron integration (implemented in Milestone 3 — see [desktop.md](desktop.md)):
 

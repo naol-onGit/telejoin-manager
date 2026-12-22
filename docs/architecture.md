@@ -93,7 +93,8 @@ Runtime data is stored outside the installation directory so upgrades and uninst
 %LOCALAPPDATA%\TeleJoinManager\
 ├── database\telejoin.db
 ├── sessions\telegram.session.enc
-├── config\secrets.dpapi
+├── config\session.key (DPAPI-wrapped), telegram_credentials.enc
+├── electron\ (Chromium profile)
 ├── logs\backend.log, electron.log
 └── backups\telejoin-YYYYMMDD-HHMMSS.db
 ```
@@ -196,7 +197,7 @@ Allowed transitions are enforced by the queue service, not by API callers.
 ### Protection rules
 
 - A random 256-bit data key encrypts the Telethon session and private invitation URLs using AES-256-GCM.
-- The data key is stored wrapped by Windows DPAPI for the current Windows user (`config\secrets.dpapi`).
+- The data key is stored wrapped by Windows DPAPI for the current Windows user (`config\session.key`).
 - Codes and two-step passwords are never written to disk, logs, or crash reports.
 - Private invite codes are never logged. Deduplication uses a keyed HMAC fingerprint.
 - Logs are rotated and redact tokens, session material, phone numbers, and invite codes.
@@ -211,21 +212,21 @@ Allowed transitions are enforced by the queue service, not by API callers.
 
 ### Directory handling
 
-- Installation directory: `%LOCALAPPDATA%\Programs\TeleJoinManager\`.
+- Installation directory: `%LOCALAPPDATA%\Programs\TeleJoin Manager\` (per-user, no administrator rights).
 - Data directory: `%LOCALAPPDATA%\TeleJoinManager\`.
-- Uninstall removes the application but preserves the data directory.
+- Upgrades and uninstall remove or replace application files but preserve the data directory.
 - A separate, confirmed **Delete all local data** action in Settings removes the data directory contents.
 
 ## 8. Packaging and distribution
 
 1. Vite builds the React renderer.
 2. TypeScript builds the Electron main/preload files.
-3. PyInstaller builds `telejoin-backend.exe` as a one-directory bundle with migrations and CA certificates included.
-4. electron-builder packages the app with NSIS into `TeleJoin-Manager-Setup.exe`.
-5. Installer defaults: per-user install (no administrator rights), Start Menu shortcut, desktop shortcut, uninstaller, launch-after-install option.
-6. Release artifacts are published through GitHub Releases with a SHA-256 checksum.
+3. PyInstaller builds `telejoin-backend.exe` as a one-directory bundle with migrations and CA certificates included (`backend/telejoin-backend.spec`).
+4. electron-builder packages the app with NSIS into `release/TeleJoin-Manager-Setup.exe` (`electron-builder.yml`, `installer/nsis/installer.nsh`).
+5. Installer defaults: per-user install (no administrator rights), Start Menu shortcut, optional desktop shortcut (checked by default; silent installs create it), uninstaller, launch-after-install option.
+6. `scripts/build_release.ps1` writes `release/TeleJoin-Manager-Setup.exe.sha256` with the installer's SHA-256 hash. Release artifacts are the installer and checksum file; they can be attached to a GitHub Release when distributing.
 
-The installer is initially unsigned. Windows SmartScreen may show an unknown-publisher warning until a code-signing certificate is purchased.
+The installer is initially unsigned. Windows SmartScreen may show an unknown-publisher warning until a code-signing certificate is purchased. The installer contains no user data or Telegram session material.
 
 ## 9. Security boundaries and residual risks
 

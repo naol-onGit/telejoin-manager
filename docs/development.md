@@ -22,8 +22,9 @@ Dependencies are installed one milestone at a time and pinned when first install
 | 6 | No new runtime dependencies. The join engine and sequential queue worker reuse Telethon 1.46.0, SQLAlchemy, and asyncio |
 | 7 | No new runtime dependencies. Dashboard analytics, history search, settings, CSV export, and native notifications reuse FastAPI, SQLAlchemy, the existing `app_settings` table, Electron `Notification`/`dialog`, and the existing React/Tailwind/lucide stack |
 | 8 | No new runtime dependencies. Security hardening and the Electron E2E scenario reuse FastAPI, Electron `webRequest`, and Node's built-in test runner |
+| 9 | Build-only dependencies: PyInstaller 6.22.3 in `backend\requirements-build.txt`; electron-builder 26.18.0 as an exact devDependency in `package.json` / `package-lock.json`. The installer icon is generated with the Python standard library by `scripts\generate_icon.py` (no Pillow) |
 
-PyInstaller and electron-builder are added in later milestones.
+PyInstaller and electron-builder are installed only for release builds; runtime dependencies are unchanged.
 
 **Backend environment created in Milestone 2:** `backend\.venv` (ignored by Git). Initial setup commands:
 
@@ -183,7 +184,17 @@ Milestone 8 additions and QA:
 - The automated E2E scenario (`npm run test:e2e`) drives the real React UI and `window.telejoin` against the real backend: it verifies CSP/no-Node globals, blocked renderer network access, confirmation gates, strict IPC validation, settings round-trip, link preview/add/duplicate masking, history search/filter, dashboard updates, UI navigation/theme, no secret in logs or the data folder, and graceful shutdown with no orphans.
 - Manual security spot checks: confirm `/docs`, `/redoc`, and `/openapi.json` are unavailable, an untrusted `Host` header is rejected, logs contain no token/header/secret material, and the destructive delete-all confirmation stays disabled until acknowledged. Run destructive checks only with disposable data.
 
-Close the window to shut it down; check Task Manager (or `Get-Process python -ErrorAction SilentlyContinue`) and confirm no backend Python process remains. Manual runs store data in `%LOCALAPPDATA%\TeleJoinManager\`; remove that folder only if you do not need the data (or use **Settings → Delete all local data**).
+Milestone 9 additions and release build:
+
+- Install the build-only Python dependency once: `backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-build.txt`.
+- Run the full release build from the repository root: `npm run dist` (or `.\scripts\build_release.ps1`). It typechecks, builds the Electron main/preload and renderer, runs PyInstaller to produce `backend\build\dist\telejoin-backend\telejoin-backend.exe` (one-directory bundle with migrations and `certifi` CA certificates), packages with electron-builder + NSIS into `release\TeleJoin-Manager-Setup.exe`, and writes `release\TeleJoin-Manager-Setup.exe.sha256`.
+- Optional targeted steps: `npm run build:backend` rebuilds only the PyInstaller bundle; `.\scripts\generate_icon.py` (via the venv Python) regenerates `installer\icons\app.ico`.
+- The installed app is per-user at `%LOCALAPPDATA%\Programs\TeleJoin Manager\` (no administrator rights); it includes `resources\backend\telejoin-backend.exe` and `resources\backend\_internal\`. Runtime data remains at `%LOCALAPPDATA%\TeleJoinManager\` and is preserved by upgrade and uninstall.
+- The installer is unsigned; SmartScreen may warn. Verify `release\TeleJoin-Manager-Setup.exe.sha256` against `Get-FileHash ... -Algorithm SHA256` before sharing or installing.
+- Follow the packaged-app verification and clean-machine checklist in [qa.md](qa.md) section 3. The packaged app ignores `TELEJOIN_DATA_DIR_OVERRIDE`; for isolated local tests, launch it with `LOCALAPPDATA` and `APPDATA` pointed at a temporary directory.
+- On a machine with slow or blocked GitHub downloads, electron-builder's first build downloads Electron, NSIS, winCodeSign, and 7-Zip archives into `%LOCALAPPDATA%\electron-builder\Cache` and `%LOCALAPPDATA%\electron\Cache`. Pre-seeding those verified caches or using a reliable mirror avoids timeouts; no cache content is stored in the repository.
+
+Close the window to shut it down; check Task Manager (or `Get-Process python -ErrorAction SilentlyContinue` for development, or `Get-Process telejoin-backend -ErrorAction SilentlyContinue` for the packaged app) and confirm no backend process remains. Manual runs store data in `%LOCALAPPDATA%\TeleJoinManager\`; remove that folder only if you do not need the data (or use **Settings → Delete all local data**).
 
 For live reload during UI work:
 
@@ -225,13 +236,11 @@ Each milestone follows the same loop:
 - Windows PowerShell 5.1 and PowerShell 7 are both acceptable for running the scripts unless a later milestone states otherwise.
 - The default development target is Windows 10/11 x64. Windows ARM64, macOS, and Linux are not first-release targets.
 
-## 9. Planned commands for later milestones
-
-Do **not** run these yet; they are listed to show the roadmap. Exact commands will be provided with each milestone.
+## 9. Milestone command summary
 
 - Milestone 4 (done): Telethon 1.46.0 and cryptography 51.0.1 are pinned in `backend\requirements.txt`; Telegram authentication endpoints, encrypted storage, IPC, and UI are implemented.
 - Milestone 5 (done): link parser, queue/history endpoints, `SecretCipher`, IPC bridge, and Add links / Queue / History screens added with no new dependencies.
 - Milestone 6 (done): join engine, sequential queue worker, explicit start confirmation, live queue polling, and worker tests added with no new dependencies.
 - Milestone 7 (done): dashboard analytics, history search/filter, validated settings (theme and notification preferences), confirmed history/queue CSV export, native Windows notifications, and safe delete-all-local-data added with no new dependencies.
 - Milestone 8 (done): security hardening, request/transport/logging/schema safeguards, renderer network block, stronger data-reset validation, and the real Electron E2E scenario added with no new dependencies.
-- Milestone 9: install PyInstaller and electron-builder, build the backend executable and the NSIS installer, then test on a clean Windows machine or Windows Sandbox.
+- Milestone 9 (done): PyInstaller 6.22.3 and electron-builder 26.18.0 added for release builds; `telejoin-backend.exe` one-directory bundle, NSIS per-user installer, custom desktop-shortcut page, icon, and SHA-256 checksum script implemented. Remaining manual gate: run the clean-machine/Windows Sandbox checklist in [qa.md](qa.md) before public distribution; code signing and auto-update are not implemented.

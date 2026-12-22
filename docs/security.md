@@ -1,4 +1,4 @@
-# Security Guide (Milestone 8)
+# Security Guide (Milestone 9)
 
 TeleJoin Manager is a local-first Windows desktop application that handles a personal Telegram session and private invitation links. This guide summarizes the security controls that are implemented and tested, the threat model they address, and the checks to run before a release.
 
@@ -25,7 +25,7 @@ Out of scope for the first release:
 
 - An attacker who already has code execution as the same Windows user (they can use DPAPI and read the data folder).
 - A compromised Telegram account or Telegram server behavior.
-- Code signing and installer integrity, which are addressed with packaging in Milestone 9.
+- Code signing and SmartScreen reputation; the release installer and executables are unsigned and integrity is verified with the published SHA-256 checksum.
 - Antivirus false positives and OS-level EDR policy.
 
 ## 3. Controls by layer
@@ -77,6 +77,14 @@ Out of scope for the first release:
 - Native notifications use safe masked labels and never include invite codes or hashes.
 - The per-launch token, API hash, login code, two-step password, plaintext invite links, and session strings are intentionally never logged by either process. The end-to-end test scans the whole data folder for a private invite code and checks logs for token/Authorization header material.
 
+### Packaging and distribution (Milestone 9)
+
+- `TeleJoin-Manager-Setup.exe` is built by electron-builder + NSIS from the built renderer, compiled Electron code, and the PyInstaller one-directory backend bundle. The installer contains no user data, databases, logs, keys, or Telegram sessions.
+- Installation is per-user under `%LOCALAPPDATA%\Programs\TeleJoin Manager\` without administrator elevation; the installer does not request or use elevation.
+- Upgrades and uninstall preserve `%LOCALAPPDATA%\TeleJoinManager\`; only the confirmed in-app **Delete all local data** action removes its contents.
+- The installer and executables are unsigned. `scripts/build_release.ps1` writes `release\TeleJoin-Manager-Setup.exe.sha256`; recipients should verify the hash before running the installer and expect a possible SmartScreen unknown-publisher warning.
+- The packaged app still binds only `127.0.0.1` on an ephemeral port, passes the per-launch token over stdin, disables docs, enforces the same headers/body limits/schemas, and keeps the renderer sandbox/CSP/network block. Packaged-app smoke checks confirmed readiness, authenticated health, `/docs` 404, graceful shutdown with no orphaned backend, and no token in logs; `TELEJOIN_DATA_DIR_OVERRIDE` is ignored in packaged builds.
+
 ## 4. Explicit confirmation gates
 
 | Action | Renderer | Electron main | Backend |
@@ -110,10 +118,12 @@ The security-relevant tests are:
 - Desktop `tests/data-reset.test.cjs`: refuses roots, home, shallow/ancestor paths, wrong basenames, symlinks/junctions, and empty/relative paths; child-process cwd sentinel; removes only data-folder children.
 - `tests/electron-e2e.cjs` with `electron/e2e.ts`: real Electron + real Python backend scenario driving `window.telejoin` and the React UI: no Node globals, CSP `connect-src 'none'`, renderer network request blocked, confirmation gates, strict IPC validation, settings/queue/history/dashboard round-trips, masked invites, no secret in logs/data folder, graceful shutdown and no orphaned processes.
 - `scripts/verify_repository.ps1`: required files, ignore rules for secrets/runtime/build outputs, repository hygiene.
+- Packaged-app checks (Milestone 9, local): installed silent per-user install, packaged backend handshake/health/graceful shutdown, installed Electron app startup with redirected `LOCALAPPDATA`/`APPDATA`, graceful window close, no orphaned backend, uninstall preserves data; see [qa.md](qa.md) section 3.
 
 ## 6. Reporting and known limitations
 
 - There is no telemetry, crash reporting, or remote logging.
 - The app has no auto-update mechanism yet.
 - Accessibility and UI hardening against a compromised renderer rely on Electron sandboxing, CSP, IPC validation, and the network block; the renderer is not a security boundary on its own.
-- Milestone 9 will add code signing and installer verification; until then, verify the installer source and checksum before distribution.
+- The installer and executables are unsigned; code signing is not implemented in this release. Until signing is added, verify the installer source and SHA-256 checksum before distribution and expect a possible SmartScreen warning.
+- True clean-machine testing (Windows Sandbox or clean VM) remains a manual release gate; see [qa.md](qa.md) section 3.

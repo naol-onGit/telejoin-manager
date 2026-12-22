@@ -1,7 +1,7 @@
-# Desktop Guide (Milestones 3-8)
+# Desktop Guide (Milestones 3-9)
 
-**Status:** Milestone 8 complete
-**Scope:** Electron main process, secure preload bridge, validated IPC, backend process supervision, React startup/diagnostics/dashboard shell, dashboard analytics, Telegram account sign-in screen, Add links review screen, persistent queue screen with explicit start confirmation, live progress and warned CSV export, history screen with search/filter/export, settings screen with theme, notification preferences and confirmed local-data deletion, native Windows notifications, and automated tests.
+**Status:** Milestone 9 complete
+**Scope:** Electron main process, secure preload bridge, validated IPC, backend process supervision, React startup/diagnostics/dashboard shell, dashboard analytics, Telegram account sign-in screen, Add links review screen, persistent queue screen with explicit start confirmation, live progress and warned CSV export, history screen with search/filter/export, settings screen with theme, notification preferences and confirmed local-data deletion, native Windows notifications, automated tests, and the packaged Windows installer (PyInstaller backend bundle + electron-builder/NSIS).
 
 The renderer only displays real backend state and queue/history data returned by the local backend. Starting the queue sends confirmed join requests sequentially through the local backend; the UI asks for explicit confirmation first and then polls the queue while it is running. Electron main watches queue transitions and raises native Windows notifications according to the saved preferences, without exposing any filesystem or shell capability to the renderer.
 
@@ -12,7 +12,7 @@ Electron main process (electron/main.ts -> dist-electron/main.js)
   ├── single-instance lock, one hardened BrowserWindow
   ├── BackendManager (electron/backend/backend-manager.ts)
   │     └── spawns backend\.venv\Scripts\python.exe backend\run_backend.py (dev)
-  │         or resources\backend\telejoin-backend.exe (packaged, Milestone 9)
+  │         or resources\backend\telejoin-backend.exe (packaged)
   │         stdio: ["pipe","pipe","pipe"], windowsHide: true
   ├── BackendClient: authenticated HTTP calls to 127.0.0.1:<random port>
   ├── QueueNotificationWatcher (electron/notifications.ts): polls queue/settings, raises native Notifications
@@ -63,6 +63,12 @@ Renderer (frontend/, React + TypeScript + Tailwind, sandboxed)
 | `frontend/src/ui.tsx` | Shared small components: error/notice alerts, screen header, stat pills, history event labels, formatters |
 | `frontend/src/index.css` | Tailwind import plus light-theme CSS variable overrides |
 | `frontend/src/types/telejoin.d.ts` | Types for `window.telejoin` (system, telegram, queue, history, dashboard, settings APIs and M7 payloads) |
+| `electron-builder.yml` | electron-builder configuration: app metadata, asar packaging, bundled backend extraResources, NSIS per-user installer options |
+| `installer/nsis/installer.nsh` | Custom NSIS page after the directory page for the optional desktop shortcut; silent installs keep the default (checked) |
+| `installer/icons/app.ico` | Generated multi-size application/installer icon |
+| `backend/telejoin-backend.spec` | PyInstaller one-directory backend bundle (migrations, CA certificates, hidden imports) |
+| `scripts/generate_icon.py` | Regenerates `installer/icons/app.ico` with the Python standard library |
+| `scripts/build_release.ps1` | Release build script: typecheck, app build, PyInstaller, electron-builder, SHA-256 checksum |
 
 Compiled preload files live in the repository root `dist-electron\` (ignored by Git), not inside `electron/`, so `electron/` stays source-only.
 
@@ -276,8 +282,27 @@ Notification bodies use the community title when known or the item's safe displa
 | `npm run test:unit` | Builds Electron code, then `node --test` on `tests/backend-*.test.cjs`, `tests/electron-preload.test.cjs`, `tests/electron-ipc.test.cjs`, `tests/notifications.test.cjs`, and `tests/data-reset.test.cjs` |
 | `npm run test:smoke` | Builds everything, then runs the real Electron smoke test for the success path and the failure path |
 | `npm run test:e2e` | Builds everything, then runs `tests/electron-e2e.cjs`: real Electron + real backend scenario driving the preload bridge and React UI, then scanning logs/data for secrets and orphans |
+| `npm run build:backend` | Builds the PyInstaller one-directory backend bundle at `backend\build\dist\telejoin-backend\telejoin-backend.exe` |
+| `npm run dist` | Runs `scripts\build_release.ps1`: typecheck, app build, backend bundle, electron-builder NSIS installer, and `release\TeleJoin-Manager-Setup.exe.sha256` |
 
 `npm run dev` only allows a loopback `http://127.0.0.1:<port>` value in `VITE_DEV_SERVER_URL`; anything else is ignored and the built `frontend/dist/index.html` is loaded instead.
+
+### Packaging and installer (Milestone 9)
+
+`npm run dist` (or `.\scripts\build_release.ps1`) produces the Windows release under `release\`:
+
+- `TeleJoin-Manager-Setup.exe` — NSIS assisted installer (x64), artifact name fixed by `electron-builder.yml`.
+- `TeleJoin-Manager-Setup.exe.sha256` — lowercase SHA-256 hash followed by two spaces and the installer filename.
+- `win-unpacked\` — unpacked app used for inspection; `resources\app.asar`, `resources\backend\telejoin-backend.exe`, and `resources\backend\_internal\` are present.
+
+Installer behavior:
+
+- Per-user install under `%LOCALAPPDATA%\Programs\TeleJoin Manager\` with no administrator elevation; per-machine install is disabled.
+- Assisted UI with installation-directory choice, a custom page after the directory page with a **Create a desktop shortcut for TeleJoin Manager** checkbox (checked by default), Start Menu shortcut `TeleJoin Manager`, uninstaller entry under HKCU, and a launch-after-finish option.
+- Silent install (`/S`) skips the custom page and keeps the default: Start Menu and desktop shortcuts are created. `QuietUninstallString` runs the uninstaller with `/currentuser /S`.
+- The installer contains only application files, the frontend build, and the bundled backend; it contains no user data or Telegram session material.
+- Upgrade/reinstall replaces application files; uninstall removes the application, shortcuts, and HKCU uninstall entry. Both preserve `%LOCALAPPDATA%\TeleJoinManager\` (`deleteAppDataOnUninstall: false`).
+- The installer and executables are unsigned; Windows SmartScreen may show an unknown-publisher warning. Publish and verify the `.sha256` checksum with the installer.
 
 ## 10. Automated tests
 
@@ -312,4 +337,5 @@ Smoke mode is only active in unpackaged builds when `TELEJOIN_SMOKE_REPORT` is s
 
 ## 13. Not implemented yet (later milestones)
 
-- PyInstaller backend bundle, electron-builder + NSIS installer, code signing decision (Milestone 9). `backend-locator.ts` already expects `resources\backend\telejoin-backend.exe` and `main.ts` loads `frontend\dist\index.html` relative to the app path; Milestone 9 will finalize packaging paths.
+- Code signing for the installer/executables and automatic updates (Milestone 9 ships an unsigned installer with a SHA-256 checksum).
+- True clean-machine validation must be completed manually in Windows Sandbox or a clean Windows VM using the checklist in [qa.md](qa.md); local packaged-app smoke checks are documented there.

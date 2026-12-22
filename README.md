@@ -2,7 +2,7 @@
 
 TeleJoin Manager is a local-first Windows desktop application for collecting, validating, and processing Telegram group and channel invitation links. It is designed for non-technical users: install `TeleJoin-Manager-Setup.exe`, connect a Telegram account, paste links, review them, and manage a persistent joining queue and history.
 
-> **Status:** Milestone 8 of 9 is complete. The desktop app can sign in to your own Telegram account with a phone number, login code, and optional two-step verification password. The Telethon session and API credentials are stored encrypted with AES-256-GCM under a Windows DPAPI-wrapped key. You can paste up to 50 Telegram links at a time, review validation and duplicate results, add them to a persistent local queue, and run a sequential Telethon join worker after an explicit confirmation. The worker resolves public usernames and private invitations, verifies membership before reporting `joined`, schedules `FloodWait` retries, pauses safely on revoked sessions or connection failures, and lets an active Telegram call finish before pausing, stopping, or shutting down. The queue can be paused, resumed, stopped, retried, and cleared item by item. Private invite links are encrypted at rest, always displayed masked, and never written to logs. The dashboard shows local queue and activity analytics, history supports search, event-type filters, and confirmed CSV export, queue results can be exported to CSV after a plaintext-link warning, and Settings lets you choose the theme, control native Windows notifications, and (with a separate confirmation) delete all local data. Activity history is paginated and local. Milestone 8 added a security hardening pass and a full-stack end-to-end test: loopback request-body limits, stricter host/header/schema validation, invite-pattern log redaction, renderer session network blocking, strengthened data-directory reset validation, and a real Electron + backend E2E scenario covering IPC, UI navigation, confirmation gates, secret leakage, and clean shutdown.
+> **Status:** Milestone 9 of 9 is implemented; the final clean-machine/Windows Sandbox validation remains a manual gate. The desktop app can sign in to your own Telegram account with a phone number, login code, and optional two-step verification password. The Telethon session and API credentials are stored encrypted with AES-256-GCM under a Windows DPAPI-wrapped key. You can paste up to 50 Telegram links at a time, review validation and duplicate results, add them to a persistent local queue, and run a sequential Telethon join worker after an explicit confirmation. The worker resolves public usernames and private invitations, verifies membership before reporting `joined`, schedules `FloodWait` retries, pauses safely on revoked sessions or connection failures, and lets an active Telegram call finish before pausing, stopping, or shutting down. The queue can be paused, resumed, stopped, retried, and cleared item by item. Private invite links are encrypted at rest, always displayed masked, and never written to logs. The dashboard shows local queue and activity analytics, history supports search, event-type filters, and confirmed CSV export, queue results can be exported to CSV after a plaintext-link warning, and Settings lets you choose the theme, control native Windows notifications, and (with a separate confirmation) delete all local data. Activity history is paginated and local. Milestone 8 added a security hardening pass and a full-stack end-to-end test: loopback request-body limits, stricter host/header/schema validation, invite-pattern log redaction, renderer session network blocking, strengthened data-directory reset validation, and a real Electron + backend E2E scenario covering IPC, UI navigation, confirmation gates, secret leakage, and clean shutdown. Milestone 9 packages the app for Windows: the Python backend is bundled with PyInstaller as `telejoin-backend.exe` (one-directory, with migrations and CA certificates), and electron-builder + NSIS produce `TeleJoin-Manager-Setup.exe` with a SHA-256 checksum. The assisted installer performs a per-user install without administrator rights, creates Start Menu and optional desktop shortcuts, preserves `%LOCALAPPDATA%\TeleJoinManager\` across upgrades and uninstall, and includes an uninstaller and launch-after-install option. End users do not install Python, Node.js, or a database.
 
 ## Product direction
 
@@ -50,13 +50,13 @@ See [docs/architecture.md](docs/architecture.md) for the full design and [docs/d
 | Node.js | 24.13.0 | `.nvmrc` |
 | npm | 11.8.0 | `package.json` (`packageManager`) |
 
-Backend runtime dependencies (FastAPI, Uvicorn, SQLAlchemy, aiosqlite, Alembic, Pydantic, greenlet, Telethon 1.46.0, cryptography 51.0.1) are pinned in `backend\requirements.txt` and installed into `backend\.venv`. Test dependencies are pinned in `backend\requirements-dev.txt`.
+Backend runtime dependencies (FastAPI, Uvicorn, SQLAlchemy, aiosqlite, Alembic, Pydantic, greenlet, Telethon 1.46.0, cryptography 51.0.1) are pinned in `backend\requirements.txt` and installed into `backend\.venv`. Test dependencies are pinned in `backend\requirements-dev.txt`; build-only dependencies (PyInstaller 6.22.3) are pinned in `backend\requirements-build.txt`.
 
-Desktop dependencies are pinned exactly in `package.json` (lockfile: `package-lock.json`): Electron 45.8.2, React 19.3.1, React DOM 19.3.1, lucide-react 1.94.0, TypeScript 7.1.2, Vite 8.4.4, @vitejs/plugin-react 6.3.1, Tailwind CSS 4.3.5, @tailwindcss/vite 4.3.5, concurrently 10.1.0, cross-env 10.1.0, wait-on 9.5.1, plus type packages. PyInstaller and electron-builder are **not installed yet**; each is added in the milestone that needs it.
+Desktop dependencies are pinned exactly in `package.json` (lockfile: `package-lock.json`): Electron 45.8.2, React 19.3.1, React DOM 19.3.1, lucide-react 1.94.0, TypeScript 7.1.2, Vite 8.4.4, @vitejs/plugin-react 6.3.1, Tailwind CSS 4.3.5, @tailwindcss/vite 4.3.5, concurrently 10.1.0, cross-env 10.1.0, wait-on 9.5.1, @types/node 26.6.12, @types/react 19.3.4, @types/react-dom 19.3.0, and build-only electron-builder 26.18.0.
 
 ## Desktop quick start (development only)
 
-End users will run the installer, not these commands. From the repository root:
+End users run the installer (see [Build the Windows installer](#build-the-windows-installer-milestone-9) below), not these commands. From the repository root:
 
 ```powershell
 Set-Location "C:\Users\naoly\OneDrive\Documents\Default Project"
@@ -90,13 +90,41 @@ npm run typecheck  # TypeScript checks for electron/ and frontend/
 npm run test:unit  # 79 Node tests: locator, API client, preload, IPC, notifications, data reset, backend manager (real backend)
 npm run test:smoke # Real Electron launch + shutdown, success path and failure path
 npm run test:e2e   # Real Electron + real backend: full renderer -> preload -> IPC -> backend scenario
+npm run build:backend  # PyInstaller one-directory backend bundle
+npm run dist       # Full release build: typecheck, app build, backend bundle, NSIS installer, SHA-256
 ```
 
 In development the app keeps its data under `%LOCALAPPDATA%\TeleJoinManager\` (including Electron's own cache in `electron\`). See [docs/desktop.md](docs/desktop.md) for the process model, IPC surface, security rules, and troubleshooting.
 
+## Build the Windows installer (Milestone 9)
+
+For a packaged release, install the build-only Python dependencies once and run the release script from the repository root:
+
+```powershell
+Set-Location "C:\Users\naoly\OneDrive\Documents\Default Project"
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-build.txt
+npm run dist
+```
+
+`npm run dist` runs the TypeScript typecheck, builds the Electron main/preload code and React renderer, bundles the backend with PyInstaller (`backend\build\dist\telejoin-backend\telejoin-backend.exe`), packages the app with electron-builder + NSIS, and writes:
+
+- `release\TeleJoin-Manager-Setup.exe`
+- `release\TeleJoin-Manager-Setup.exe.sha256` (`<sha256>  TeleJoin-Manager-Setup.exe`)
+
+The installer is per-user (no administrator rights), installs under `%LOCALAPPDATA%\Programs\TeleJoin Manager\`, creates a Start Menu shortcut, offers a desktop-shortcut checkbox (checked by default, also created by silent installs), includes an uninstaller, and can launch the app after installation. Upgrading or uninstalling preserves `%LOCALAPPDATA%\TeleJoinManager\`; only **Settings → Delete all local data** removes its contents. The installer contains no user data, Telegram sessions, databases, or secrets.
+
+The installer is **unsigned** for this release. Windows SmartScreen may show an "unknown publisher" warning until a code-signing certificate is purchased. Verify the downloaded installer against the published SHA-256 checksum before running it:
+
+```powershell
+Get-FileHash .\release\TeleJoin-Manager-Setup.exe -Algorithm SHA256
+Get-Content .\release\TeleJoin-Manager-Setup.exe.sha256
+```
+
+See [docs/qa.md](docs/qa.md) for the automated checks, local packaged-app verification, and the manual clean-machine (Windows Sandbox or clean VM) checklist.
+
 ## Backend quick start (development only)
 
-The backend is not what end users run — they will use the installer. These commands are for development and verification.
+The backend is not what end users run — they use the installer. These commands are for development and verification.
 
 Run the automated backend tests from the repository root:
 
@@ -146,7 +174,7 @@ telejoin-manager/
 └── README.md
 ```
 
-Build outputs (`dist-electron/`, `frontend/dist/`, `node_modules/`) and runtime data are ignored by Git. Folders reserved for later milestones (for example `installer/`) keep `.gitkeep` placeholders.
+Build outputs (`dist-electron/`, `frontend/dist/`, `backend/build/`, `release/`, `node_modules/`) and runtime data are ignored by Git. `installer/` holds the generated icon and custom NSIS script; `backend/telejoin-backend.spec` and `electron-builder.yml` define the release packaging.
 
 ## Milestones
 
@@ -160,7 +188,7 @@ Build outputs (`dist-electron/`, `frontend/dist/`, `node_modules/`) and runtime 
 | 6 | Telethon resolution, sequential joining engine, FloodWait handling, recovery | Complete |
 | 7 | Dashboard analytics, history search/export, settings, native notifications | Complete |
 | 8 | Security hardening, end-to-end tests, QA | Complete |
-| 9 | PyInstaller build, NSIS installer, clean-machine tests, release | Next |
+| 9 | PyInstaller build, NSIS installer, clean-machine tests, release | Implemented; clean-machine QA pending |
 
 ## Verify the repository setup
 
@@ -200,7 +228,8 @@ git check-ignore -v --no-index .env database/telejoin.db sessions/telegram.sessi
 
 ## Data and secret rules
 
-- Runtime data lives in `%LOCALAPPDATA%\TeleJoinManager\`, never in the installation directory or repository. Electron's Chromium profile is kept in `<data_dir>\electron\` so everything stays under one folder.
+- Runtime data lives in `%LOCALAPPDATA%\TeleJoinManager\`, never in the installation directory or repository. Electron's Chromium profile is kept in `<data_dir>\electron\` so everything stays under one folder. The application installs to `%LOCALAPPDATA%\Programs\TeleJoin Manager\`.
+- The installer contains only the application, its PyInstaller backend bundle, and static assets. It contains no Telegram sessions, databases, API credentials, keys, logs, or user data; upgrades and uninstall preserve the runtime data folder.
 - Desktop build output (`dist-electron\`, `frontend\dist\`) is regenerated by `npm run build` and ignored by Git.
 - The backend binds only `127.0.0.1` on an ephemeral port, requires the per-launch `X-TeleJoin-Token` passed over stdin, rejects request bodies over 1 MiB, rejects unknown request fields, and returns no-store/CSP/frame/permission security headers. The production renderer CSP uses `connect-src 'none'` and Electron main additionally cancels all renderer HTTP(S)/WebSocket requests. See [docs/security.md](docs/security.md).
 - Telegram session files, login codes, two-step passwords, API tokens, API hashes, private keys, databases, and CSV exports must never be committed.

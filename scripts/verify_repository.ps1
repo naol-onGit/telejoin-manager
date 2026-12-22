@@ -92,7 +92,16 @@ $requiredFiles = @(
     'package.json',
     'docs\architecture.md',
     'docs\development.md',
+    'docs\security.md',
+    'docs\qa.md',
     'docs\decisions\0001-local-first-desktop-architecture.md',
+    'electron-builder.yml',
+    'backend\telejoin-backend.spec',
+    'backend\requirements-build.txt',
+    'installer\icons\app.ico',
+    'installer\nsis\installer.nsh',
+    'scripts\build_release.ps1',
+    'scripts\generate_icon.py',
     'scripts\verify_repository.ps1'
 )
 
@@ -222,8 +231,12 @@ $mustNotBeIgnored = @(
     'package.json',
     'docs/architecture.md',
     'backend/telejoin-backend.spec',
-    'scripts/build_backend.py',
-    'installer/icons/app.ico'
+    'backend/requirements-build.txt',
+    'electron-builder.yml',
+    'scripts/build_release.ps1',
+    'scripts/generate_icon.py',
+    'installer/icons/app.ico',
+    'installer/nsis/installer.nsh'
 )
 
 foreach ($path in $mustNotBeIgnored) {

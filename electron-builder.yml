@@ -1,0 +1,48 @@
+# electron-builder configuration for TeleJoin Manager.
+# Build with: npm run dist  (scripts/build_release.ps1)
+
+appId: com.telejoin.manager
+productName: TeleJoin Manager
+copyright: Copyright (c) 2026 TeleJoin Manager
+
+directories:
+  output: release
+  buildResources: installer
+
+files:
+  - dist-electron/**/*
+  - frontend/dist/**/*
+  - package.json
+  - "!node_modules/**/*"
+
+extraResources:
+  - from: backend/build/dist/telejoin-backend
+    to: backend
+    filter:
+      - "**/*"
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: icons/app.ico
+  artifactName: TeleJoin-Manager-Setup.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: TeleJoin Manager
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  installerIcon: icons/app.ico
+  uninstallerIcon: icons/app.ico
+  installerHeaderIcon: icons/app.ico
+  include: nsis/installer.nsh
+  artifactName: TeleJoin-Manager-Setup.${ext}
