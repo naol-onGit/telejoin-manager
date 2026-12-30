@@ -172,7 +172,7 @@ async function finish(code, signal) {
       check(report.rendererReady === true, "Renderer did not report ready");
       check(report.problems?.length === 0, `Unexpected renderer problems: ${JSON.stringify(report.problems)}`);
       check(report.backend?.phase === "ready", `Expected backend.phase ready, got ${report.backend?.phase}`);
-      check(report.backend?.version === "0.1.0", `Expected backend version 0.1.0, got ${report.backend?.version}`);
+      check(report.backend?.version === "0.2.0", `Expected backend version 0.2.0, got ${report.backend?.version}`);
       check(
         report.backend?.schemaRevision === "0002_v2_account_ownership",
         `Expected schema 0002_v2_account_ownership, got ${report.backend?.schemaRevision}`

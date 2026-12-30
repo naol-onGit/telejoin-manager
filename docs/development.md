@@ -153,7 +153,7 @@ Expected results:
 - `npm run typecheck` exits with code 0 and no output.
 - `npm run test:unit` prints `tests 105`, `pass 105`, `fail 0` (one test starts the real Python backend and restarts it). Includes backend client parsing for V1/V2 queue/history/settings/dashboard/link/account/batch APIs and renderer network policy, export endpoints, explicit V1/V2 start/export/delete confirmation validation, notification watcher behavior (including multi-account queues), data-reset safety (including the child-process cwd sentinel), and preload channel sync.
 - `npm run test:smoke` runs two real Electron launches (hidden window, temporary data folder):
-  - success path: `[smoke] PASSED: ready (version 0.1.0, schema 0002_v2_account_ownership, port <port>), graceful stop, no orphans`
+  - success path: `[smoke] PASSED: ready (version 0.2.0, schema 0002_v2_account_ownership, port <port>), graceful stop, no orphans`
   - failure path: `[smoke] PASSED: failure path OK (code exited_early, renderer ready, no orphans)`
 - `npm run test:e2e` prints `[e2e] PASSED: 37 checks, backend ready, settings/queue/history/dashboard verified, no secret leakage, graceful stop, no orphans`.
 - Backend pytest prints `259 passed, 1 warning` (`253 passed, 1 warning` without the subprocess tests).
@@ -198,7 +198,7 @@ V2 multi-account upgrade verification:
 - V2 backend tests are part of the full pytest run above (`259 passed, 1 warning`; fast subset `253 passed, 1 warning`): migration/backfill/pinned backup, app-level credentials + multi-account sessions, account-scoped links/batch queue/history/dashboard/exports, and the multi-account sequential worker.
 - `npm run test:unit` passes 105 tests and `npm run test:e2e` passes 37 checks, including V2 IPC allowlist/validation/confirmation gates, account-scoped notification watching, and V2 device/preload coverage.
 - After `npm run dist`, run `npm run test:packaged` (`backend\.venv\Scripts\python.exe scripts\verify_packaged.py`) to verify the built package without touching real user data. It checks the installer checksum/layout, bundled V1+V2 migrations, fresh packaged backend handshake/auth/docs 404/shutdown/no token leak, packaged backend V1→V2 upgrade with data preservation and pinned `backups\pre-v2\` backup, and packaged Electron startup/graceful-close/no-orphan checks in fresh and V1-upgrade modes using redirected `LOCALAPPDATA`/`APPDATA` (packaged builds ignore `TELEJOIN_DATA_DIR_OVERRIDE`).
-- The final V2 installer was built on this machine at 142.06 MB with SHA-256 `f0e5e0650fb7d97f85fcfebe6444700c2f6276f8faa2cbd9af0313ca68aed76b`. The script does not run the NSIS installer; repeat install/upgrade/uninstall and interactive checks in a disposable clean environment per [qa.md](qa.md) section 3 before public distribution.
+- The final V2 installer was built on this machine at 142.06 MB with SHA-256 `899521bc4bfd1ae989db0d20bca511840ff7ce24b5fb2b8163b1dc3a9fe646aa`. The script does not run the NSIS installer; repeat install/upgrade/uninstall and interactive checks in a disposable clean environment per [qa.md](qa.md) section 3 before public distribution.
 
 Close the window to shut it down; check Task Manager (or `Get-Process python -ErrorAction SilentlyContinue` for development, or `Get-Process telejoin-backend -ErrorAction SilentlyContinue` for the packaged app) and confirm no backend process remains. Manual runs store data in `%LOCALAPPDATA%\TeleJoinManager\`; remove that folder only if you do not need the data (or use **Settings → Delete all local data**).
 

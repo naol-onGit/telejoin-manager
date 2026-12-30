@@ -180,7 +180,7 @@ describe("BackendManager with the real Python backend", () => {
       const state = await manager.start();
 
       assert.equal(state.phase, "ready", `failure: ${JSON.stringify(state.failure)}`);
-      assert.equal(state.version, "0.1.0");
+      assert.equal(state.version, "0.2.0");
       assert.equal(state.schemaRevision, "0002_v2_account_ownership");
       assert.equal(state.databaseStatus, "ok");
       assert.equal(typeof state.pid, "number");

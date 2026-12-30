@@ -26,7 +26,7 @@ function recordingFetch(responder) {
 const HEALTHY_BODY = {
   status: "ok",
   service: "telejoin-backend",
-  version: "0.1.0",
+  version: "0.2.0",
   uptime_seconds: 12.5,
   database: { status: "ok", schema_revision: "0002_v2_account_ownership" },
 };
@@ -46,7 +46,7 @@ describe("BackendClient.health", () => {
     assert.deepEqual(health, {
       status: "ok",
       service: "telejoin-backend",
-      version: "0.1.0",
+      version: "0.2.0",
       uptime_seconds: 12.5,
       database: { status: "ok", schema_revision: "0002_v2_account_ownership" },
     });
@@ -77,10 +77,10 @@ describe("BackendClient.health", () => {
     for (const body of [
       null,
       [],
-      { status: "weird", version: "0.1.0", database: { status: "ok" } },
+      { status: "weird", version: "0.2.0", database: { status: "ok" } },
       { status: "ok", version: 42, database: { status: "ok" } },
-      { status: "ok", version: "0.1.0", database: { status: "unknown" } },
-      { status: "ok", version: "0.1.0" },
+      { status: "ok", version: "0.2.0", database: { status: "unknown" } },
+      { status: "ok", version: "0.2.0" },
     ]) {
       const { fetchImpl } = recordingFetch(() => jsonResponse(body));
       const client = new BackendClient({ port: 1234, token: TOKEN, fetchImpl });

@@ -156,7 +156,7 @@ def test_handshake_ready_health_and_graceful_shutdown(tmp_path: Path) -> None:
         event = backend.next_event()
 
         assert event["event"] == "ready"
-        assert event["version"] == "0.1.0"
+        assert event["version"] == "0.2.0"
         assert isinstance(event["pid"], int) and event["pid"] > 0
         assert isinstance(event["port"], int) and 0 < event["port"] < 65536
 

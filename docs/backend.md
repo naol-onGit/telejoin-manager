@@ -17,7 +17,7 @@ backend/
 ├── telejoin-backend.spec           PyInstaller one-directory bundle definition
 ├── pytest.ini                      Pytest and pytest-asyncio configuration
 ├── app/
-│   ├── __init__.py                 Package version (__version__ = "0.1.0")
+│   ├── __init__.py                 Package version (__version__ = "0.2.0")
 │   ├── config.py                   Settings loaded from TELEJOIN_* environment variables
 │   ├── paths.py                    Locates resources in source and PyInstaller builds
 │   ├── logging_config.py           Rotating JSON file logging + secret/invite redaction
@@ -95,7 +95,7 @@ The backend then:
 5. Prints one JSON event line to stdout:
 
    ```json
-   {"event":"ready","port":51234,"pid":1234,"version":"0.1.0"}
+   {"event":"ready","port":51234,"pid":1234,"version":"0.2.0"}
    ```
 
 6. Electron performs an authenticated `GET /api/v1/health` request using the reported port.
@@ -164,7 +164,7 @@ Example health response:
 {
   "status": "ok",
   "service": "telejoin-backend",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "uptime_seconds": 12.345,
   "database": {
     "status": "ok",
@@ -451,7 +451,7 @@ Configured by `configure_logging()` during application startup:
 The JSON log records include:
 
 ```json
-{"timestamp": "2026-12-20T14:07:33.999+00:00", "level": "INFO", "logger": "telejoin", "message": "Backend starting (version=0.1.0, data_dir=...)"}
+{"timestamp": "2026-12-20T14:07:33.999+00:00", "level": "INFO", "logger": "telejoin", "message": "Backend starting (version=0.2.0, data_dir=...)"}
 ```
 
 ## 8. Run and test
@@ -490,7 +490,7 @@ $env:TELEJOIN_DATA_DIR = (Join-Path (Get-Location) '.devdata')
 Wait for the ready line, for example:
 
 ```text
-{"event":"ready","port":51234,"pid":1234,"version":"0.1.0"}
+{"event":"ready","port":51234,"pid":1234,"version":"0.2.0"}
 ```
 
 Terminal 2 (replace `<PORT>` with the reported port):

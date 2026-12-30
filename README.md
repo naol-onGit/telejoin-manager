@@ -68,7 +68,7 @@ npm start
 `npm start` compiles the Electron main/preload code to `dist-electron\`, builds the React renderer to `frontend\dist\`, and opens the desktop window. What you should see:
 
 1. A short loading screen while the local backend starts.
-2. A dashboard showing real backend status: version `0.1.0`, schema revision `0002_v2_account_ownership`, a healthy database, the loopback port, the data/log folders, your Telegram connection state, and local analytics (queue totals, finished/successful counts and success rate, items needing attention, pending items, 7-day processed/joined/event totals, history total, last activity, and the 5 most recent events).
+2. A dashboard showing real backend status: version `0.2.0`, schema revision `0002_v2_account_ownership`, a healthy database, the loopback port, the data/log folders, your Telegram connection state, and local analytics (queue totals, finished/successful counts and success rate, items needing attention, pending items, 7-day processed/joined/event totals, history total, last activity, and the 5 most recent events).
 3. A sidebar account switcher listing each Telegram account plus a read-only **Legacy V1 data** entry when V1 data was upgraded; Dashboard, Link library, Queue, and History follow the selected account.
 4. A **Telegram accounts** page: save the app-level Telegram API ID/API hash once (stored encrypted, never shown again), then add accounts with a phone number, login code, and — only if enabled — two-step verification password. Accounts can be verified, disconnected, reconnected, or removed with confirmation; legacy V1 data stays read-only.
 5. A **Link library** page: paste message text or links, preview extraction/add results with masked private invites, review collected links with search/filter/paging, validate them, set manual status overrides, copy links to the clipboard through the main process without displaying private URLs, or remove them.
@@ -150,7 +150,7 @@ $env:TELEJOIN_DATA_DIR = (Join-Path (Get-Location) '.devdata')
 .\.venv\Scripts\python.exe run_backend.py
 ```
 
-Wait for the ready event, for example `{"event":"ready","port":51234,"pid":1234,"version":"0.1.0"}`, then check it from Terminal 2 (replace `<PORT>`):
+Wait for the ready event, for example `{"event":"ready","port":51234,"pid":1234,"version":"0.2.0"}`, then check it from Terminal 2 (replace `<PORT>`):
 
 ```powershell
 $headers = @{ 'X-TeleJoin-Token' = 'dev-only-token-0123456789abcdef0123456789abcdef' }

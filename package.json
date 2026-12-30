@@ -1,6 +1,6 @@
 {
   "name": "telejoin-manager",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local-first Windows desktop application for managing Telegram invitation links, queues, and joining history.",
   "author": "TeleJoin Manager",

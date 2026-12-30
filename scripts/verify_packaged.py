@@ -171,7 +171,7 @@ def verify_backend_fresh() -> None:
     backend = RunningBackend(data_dir)
     try:
         ready = backend.start()
-        if ready.get("version") != "0.1.0":
+        if ready.get("version") != "0.2.0":
             raise AssertionError(ready)
         base = f"http://127.0.0.1:{ready['port']}/api/v1"
         status, health = http("GET", f"{base}/health")
