@@ -55,6 +55,21 @@ describe("sandboxed preload bundle", () => {
       /exportCsv:\s*\(input\)\s*=>\s*[\w.]+\.ipcRenderer\.invoke\([\w.]+\.historyExport,\s*input\)/
     );
   });
+
+  it("forwards account-scoped confirmations with the account id", () => {
+    assert.match(
+      preloadSource,
+      /startAccount:\s*\(accountId,\s*confirmed\)\s*=>\s*[\w.]+\.ipcRenderer\.invoke\([\w.]+\.queueStartAccount,\s*accountId,\s*confirmed\)/
+    );
+    assert.match(
+      preloadSource,
+      /exportAccountCsv:\s*\(accountId,\s*confirmed\)\s*=>\s*[\w.]+\.ipcRenderer\.invoke\([\w.]+\.queueExportAccount,\s*accountId,\s*confirmed\)/
+    );
+    assert.match(
+      preloadSource,
+      /exportAccountCsv:\s*\(accountId,\s*input\)\s*=>\s*[\w.]+\.ipcRenderer\.invoke\([\w.]+\.historyExportAccount,\s*accountId,\s*input\)/
+    );
+  });
 });
 
 describe("IPC channel names", () => {
@@ -62,7 +77,10 @@ describe("IPC channel names", () => {
     const values = Object.values(IPC_CHANNELS);
     assert.equal(new Set(values).size, values.length);
     for (const channel of values) {
-      assert.match(channel, /^(system|telegram|queue|history|dashboard|settings):[a-z-]+$/);
+      assert.match(
+        channel,
+        /^(system|telegram|queue|history|dashboard|settings|accounts|links):[a-z-]+$/
+      );
     }
   });
 });

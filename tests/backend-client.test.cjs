@@ -387,6 +387,9 @@ describe("BackendClient queue methods", () => {
       createdAt: "2026-01-01T00:00:00Z",
       updatedAt: "2026-01-01T00:00:00Z",
       processedAt: null,
+      collectedLinkId: null,
+      batchNumber: null,
+      batchPosition: null,
     });
   });
 
@@ -585,6 +588,7 @@ describe("BackendClient history methods", () => {
       eventType: "links_added",
       queueId: 1,
       queueItemId: null,
+      accountId: null,
       message: "Added 1 link(s) to the queue (0 duplicate(s), 0 invalid skipped).",
       details: { added: 1, invalid: 0 },
       createdAt: "2026-01-01T00:00:00Z",
@@ -790,5 +794,670 @@ describe("BackendClient export methods", () => {
       assert.equal(result.ok, false, filename);
       assert.equal(result.error.code, "network_error");
     }
+  });
+});
+
+describe("BackendClient V2 credentials and accounts", () => {
+  const ACCOUNT_BODY = {
+    id: 4,
+    account_kind: "telegram",
+    connection_status: "connected",
+    connected: true,
+    read_only: false,
+    telegram_user_id: 999,
+    username: "alice",
+    display_name: "Alice Example",
+    phone_masked: "+14***23",
+    connected_at: "2026-01-01T00:00:00Z",
+    last_verified_at: null,
+    removed_at: null,
+  };
+  const LEGACY_ACCOUNT_BODY = {
+    ...ACCOUNT_BODY,
+    id: 1,
+    account_kind: "legacy_v1",
+    connection_status: "disconnected",
+    connected: false,
+    read_only: true,
+    username: null,
+    display_name: "Legacy V1 data",
+  };
+
+  it("gets, saves, and deletes app-level credentials", async () => {
+    const { calls, fetchImpl } = recordingFetch(() =>
+      jsonResponse({ configured: true })
+    );
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+
+    const read = await client.getTelegramCredentials();
+    const saved = await client.saveTelegramCredentials({ apiId: 12345, apiHash: "hash-value" });
+    const deleted = await client.deleteTelegramCredentials();
+
+    assert.deepEqual(
+      calls.map((call) => [call.init.method, call.url]),
+      [
+        ["GET", "http://127.0.0.1:7777/api/v1/telegram/credentials"],
+        ["PUT", "http://127.0.0.1:7777/api/v1/telegram/credentials"],
+        ["DELETE", "http://127.0.0.1:7777/api/v1/telegram/credentials"],
+      ]
+    );
+    assert.deepEqual(JSON.parse(calls[1].init.body), {
+      api_id: 12345,
+      api_hash: "hash-value",
+    });
+    for (const result of [read, saved, deleted]) {
+      assert.deepEqual(result, { ok: true, data: { configured: true } });
+    }
+  });
+
+  it("rejects invalid credentials before making a request", async () => {
+    const { calls, fetchImpl } = recordingFetch(() => jsonResponse({ configured: true }));
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+    for (const input of [
+      { apiId: 0, apiHash: "hash" },
+      { apiId: 2_147_483_648, apiHash: "hash" },
+      { apiId: 1.5, apiHash: "hash" },
+      { apiId: 10, apiHash: "" },
+      { apiId: 10, apiHash: "x".repeat(257) },
+    ]) {
+      const result = await client.saveTelegramCredentials(input);
+      assert.equal(result.ok, false, JSON.stringify(input));
+    }
+    assert.equal(calls.length, 0);
+  });
+
+  it("lists accounts including the read-only legacy account", async () => {
+    const { calls, fetchImpl } = recordingFetch(() =>
+      jsonResponse({ accounts: [LEGACY_ACCOUNT_BODY, ACCOUNT_BODY] })
+    );
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+
+    const result = await client.listAccounts();
+
+    assert.equal(calls[0].url, "http://127.0.0.1:7777/api/v1/accounts");
+    assert.equal(result.ok, true);
+    assert.equal(result.data.accounts.length, 2);
+    assert.equal(result.data.accounts[0].accountKind, "legacy_v1");
+    assert.equal(result.data.accounts[0].readOnly, true);
+    assert.equal(result.data.accounts[1].id, 4);
+    assert.equal(result.data.accounts[1].displayName, "Alice Example");
+    assert.equal(result.data.accounts[1].connected, true);
+  });
+
+  it("runs account sign-in and account management calls", async () => {
+    const responses = [
+      jsonResponse({
+        status: "code_sent",
+        phone_masked: "+14***23",
+        code_type: "app",
+        timeout_seconds: 60,
+        next_code_type: null,
+        target_account_id: null,
+      }),
+      jsonResponse({ status: "password_required", account: null }),
+      jsonResponse({ status: "connected", account: ACCOUNT_BODY }),
+      jsonResponse({ status: "cancelled" }),
+      jsonResponse({ account: ACCOUNT_BODY }),
+      jsonResponse({ account: { ...ACCOUNT_BODY, connected: false, connection_status: "disconnected" } }),
+      jsonResponse({ account: { ...ACCOUNT_BODY, removed_at: "2026-01-03T00:00:00Z" } }),
+    ];
+    let index = 0;
+    const { calls, fetchImpl } = recordingFetch(() => responses[index++]);
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+
+    const started = await client.startAccountAuth({ phone: "+14155550123" });
+    const password = await client.submitAccountCode("12345");
+    const connected = await client.submitAccountPassword("two-step");
+    const cancelled = await client.cancelAccountAuth();
+    const verified = await client.verifyAccount(4);
+    const disconnected = await client.disconnectAccount(4);
+    const removed = await client.removeAccount(4);
+
+    assert.deepEqual(
+      calls.map((call) => [call.init.method, new URL(call.url).pathname]),
+      [
+        ["POST", "/api/v1/accounts/auth/start"],
+        ["POST", "/api/v1/accounts/auth/verify-code"],
+        ["POST", "/api/v1/accounts/auth/verify-password"],
+        ["POST", "/api/v1/accounts/auth/cancel"],
+        ["POST", "/api/v1/accounts/4/verify"],
+        ["POST", "/api/v1/accounts/4/disconnect"],
+        ["DELETE", "/api/v1/accounts/4"],
+      ]
+    );
+    assert.deepEqual(JSON.parse(calls[0].init.body), {
+      phone: "+14155550123",
+      account_id: null,
+    });
+    assert.deepEqual(JSON.parse(calls[1].init.body), { code: "12345" });
+    assert.deepEqual(JSON.parse(calls[2].init.body), { password: "two-step" });
+    assert.equal(started.ok && started.data.status, "code_sent");
+    assert.equal(started.ok && started.data.phoneMasked, "+14***23");
+    assert.equal(password.ok && password.data.status, "password_required");
+    assert.equal(connected.ok && connected.data.status, "connected");
+    assert.equal(connected.ok && connected.data.account.id, 4);
+    assert.equal(cancelled.ok && cancelled.data.status, "cancelled");
+    assert.equal(verified.ok && verified.data.connected, true);
+    assert.equal(disconnected.ok && disconnected.data.connected, false);
+    assert.equal(removed.ok && removed.data.removedAt, "2026-01-03T00:00:00Z");
+  });
+
+  it("validates account inputs before making a request", async () => {
+    const { calls, fetchImpl } = recordingFetch(() => jsonResponse({}));
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+    const results = [
+      await client.startAccountAuth({ phone: "" }),
+      await client.startAccountAuth({ phone: "+14155550123", accountId: 0 }),
+      await client.submitAccountCode(""),
+      await client.submitAccountPassword("x".repeat(257)),
+      await client.verifyAccount(0),
+      await client.disconnectAccount(-1),
+      await client.removeAccount(4.5),
+    ];
+    for (const result of results) {
+      assert.equal(result.ok, false);
+    }
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe("BackendClient V2 collected links", () => {
+  const LINK_BODY = {
+    id: 11,
+    account_id: 4,
+    link_type: "private_invite",
+    display: "https://t.me/+••••••••",
+    public_username: null,
+    normalized_url: "https://t.me/+secret",
+    original_url: "https://t.me/+secret",
+    community_id: null,
+    community_name: null,
+    community_username: null,
+    access_requirement: "approval_required",
+    status: "pending_validation",
+    effective_status: "pending_validation",
+    manual_override_status: null,
+    manual_override_note: null,
+    manual_override_at: null,
+    last_validated_at: null,
+    validation_evidence_code: null,
+    validation_evidence_message: null,
+    added_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    removed_at: null,
+  };
+  const REVIEW_ENTRY = {
+    index: 1,
+    status: "ready",
+    link_id: null,
+    link_type: "public_username",
+    display: "t.me/community",
+    raw_display: "https://t.me/community",
+    public_username: "community",
+    normalized_url: "https://t.me/community",
+    error_code: null,
+    error_message: null,
+  };
+  const EXTRACT_SUMMARY = {
+    total: 1,
+    ready: 1,
+    duplicate_library: 0,
+    duplicate_batch: 0,
+    invalid: 0,
+  };
+  const ADD_SUMMARY = {
+    total: 1,
+    added: 1,
+    duplicate_library: 0,
+    duplicate_batch: 0,
+    invalid: 0,
+  };
+
+  it("lists, extracts, adds, gets, validates, overrides, removes, and copies links", async () => {
+    const responses = [
+      jsonResponse({
+        links: [LINK_BODY],
+        total: 1,
+        limit: 25,
+        offset: 5,
+        counts: { pending_validation: 1, invalid: 0 },
+      }),
+      jsonResponse({ entries: [REVIEW_ENTRY], summary: EXTRACT_SUMMARY }),
+      jsonResponse({ entries: [{ ...REVIEW_ENTRY, status: "added", link_id: 11 }], summary: ADD_SUMMARY }),
+      jsonResponse({ link: LINK_BODY }),
+      jsonResponse({ link: { ...LINK_BODY, status: "active", effective_status: "active" } }),
+      jsonResponse({ link: { ...LINK_BODY, manual_override_status: "joined" } }),
+      jsonResponse({ link: { ...LINK_BODY, removed_at: "2026-01-04T00:00:00Z" } }),
+      jsonResponse({ link_id: 11, link_type: "private_invite", url: "https://t.me/+secret" }),
+    ];
+    let index = 0;
+    const { calls, fetchImpl } = recordingFetch(() => responses[index++]);
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+
+    const list = await client.listAccountLinks(4, {
+      status: "pending_validation",
+      accessRequirement: "approval_required",
+      search: "community",
+      includeRemoved: false,
+      limit: 25,
+      offset: 5,
+    });
+    const extracted = await client.extractAccountLinks(4, "https://t.me/community");
+    const added = await client.addAccountLinks(4, "https://t.me/community");
+    const got = await client.getAccountLink(4, 11);
+    const validated = await client.validateAccountLink(4, 11);
+    const overridden = await client.overrideAccountLink(4, 11, {
+      status: "joined",
+      note: "manual",
+    });
+    const removed = await client.removeAccountLink(4, 11);
+    const copy = await client.resolveAccountLinkCopy(4, 11);
+
+    assert.equal(
+      calls[0].url,
+      "http://127.0.0.1:7777/api/v1/accounts/4/links?include_removed=false&limit=25&offset=5&status=pending_validation&access_requirement=approval_required&search=community"
+    );
+    assert.equal(calls[0].init.method, "GET");
+    assert.deepEqual(
+      calls.slice(1).map((call) => [call.init.method, new URL(call.url).pathname]),
+      [
+        ["POST", "/api/v1/accounts/4/links/extract"],
+        ["POST", "/api/v1/accounts/4/links"],
+        ["GET", "/api/v1/accounts/4/links/11"],
+        ["POST", "/api/v1/accounts/4/links/11/validate"],
+        ["PUT", "/api/v1/accounts/4/links/11/override"],
+        ["DELETE", "/api/v1/accounts/4/links/11"],
+        ["POST", "/api/v1/accounts/4/links/11/copy"],
+      ]
+    );
+    assert.deepEqual(JSON.parse(calls[1].init.body), {
+      text: "https://t.me/community",
+    });
+    assert.deepEqual(JSON.parse(calls[2].init.body), {
+      text: "https://t.me/community",
+    });
+    assert.deepEqual(JSON.parse(calls[5].init.body), {
+      status: "joined",
+      note: "manual",
+    });
+    assert.equal(list.ok && list.data.total, 1);
+    assert.equal(list.ok && list.data.links[0].effectiveStatus, "pending_validation");
+    assert.equal(extracted.ok && extracted.data.summary.ready, 1);
+    assert.equal(added.ok && added.data.summary.added, 1);
+    assert.equal(got.ok && got.data.accountId, 4);
+    assert.equal(validated.ok && validated.data.effectiveStatus, "active");
+    assert.equal(overridden.ok && overridden.data.manualOverrideStatus, "joined");
+    assert.equal(removed.ok && removed.data.removedAt, "2026-01-04T00:00:00Z");
+    assert.deepEqual(copy, {
+      ok: true,
+      data: { linkId: 11, linkType: "private_invite", url: "https://t.me/+secret" },
+    });
+  });
+
+  it("accepts a null override to clear manual status", async () => {
+    const { calls, fetchImpl } = recordingFetch(() => jsonResponse({ link: LINK_BODY }));
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+    const result = await client.overrideAccountLink(4, 11, { status: null, note: null });
+    assert.equal(result.ok, true);
+    assert.deepEqual(JSON.parse(calls[0].init.body), { status: null, note: null });
+  });
+
+  it("rejects invalid link ids, queries, text, and overrides before fetching", async () => {
+    const { calls, fetchImpl } = recordingFetch(() => jsonResponse({}));
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+    const results = [
+      await client.listAccountLinks(0),
+      await client.listAccountLinks(4, { limit: 0 }),
+      await client.listAccountLinks(4, { limit: 501 }),
+      await client.listAccountLinks(4, { offset: -1 }),
+      await client.listAccountLinks(4, { accessRequirement: "maybe" }),
+      await client.listAccountLinks(4, { search: "x".repeat(121) }),
+      await client.extractAccountLinks(4, ""),
+      await client.addAccountLinks(4, "x".repeat(120_001)),
+      await client.getAccountLink(4, 0),
+      await client.validateAccountLink(0, 11),
+      await client.overrideAccountLink(4, 11, { status: "bogus" }),
+      await client.overrideAccountLink(4, 11, { status: null, note: "x".repeat(501) }),
+      await client.removeAccountLink(4, -1),
+      await client.resolveAccountLinkCopy(4, 1.5),
+    ];
+    for (const result of results) {
+      assert.equal(result.ok, false);
+    }
+    assert.equal(calls.length, 0);
+  });
+
+  it("rejects malformed link copy and list payloads", async () => {
+    for (const body of [
+      { link_id: 11, link_type: "private_invite" },
+      { link_id: 11, link_type: "private_invite", url: 7 },
+      { link_id: 11, link_type: "bogus", url: "https://t.me/+x" },
+    ]) {
+      const { fetchImpl } = recordingFetch(() => jsonResponse(body));
+      const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+      const result = await client.resolveAccountLinkCopy(4, 11);
+      assert.equal(result.ok, false, JSON.stringify(body));
+      assert.equal(result.error.code, "network_error");
+    }
+    const malformedList = recordingFetch(() => jsonResponse({ links: [], total: 0, limit: 10, offset: 0, counts: { active: "1" } }));
+    const client = new BackendClient({
+      port: 7777,
+      token: TOKEN,
+      fetchImpl: malformedList.fetchImpl,
+    });
+    const result = await client.listAccountLinks(4);
+    assert.equal(result.ok, false);
+  });
+});
+
+describe("BackendClient V2 account queue, batch, history, and dashboard", () => {
+  const ACCOUNT_QUEUE_ITEM = {
+    id: 7,
+    queue_id: 3,
+    position: 1,
+    link_type: "public_username",
+    display: "t.me/community",
+    public_username: "community",
+    normalized_url: "https://t.me/community",
+    community_id: null,
+    community_username: null,
+    community_title: null,
+    status: "pending",
+    error_code: null,
+    error_message: null,
+    retry_at: null,
+    attempt_count: 0,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    processed_at: null,
+    collected_link_id: 11,
+    batch_number: 2,
+    batch_position: 1,
+  };
+  const COUNTS = {
+    pending: 1,
+    processing: 0,
+    joined: 0,
+    already_joined: 0,
+    approval_required: 0,
+    invalid: 0,
+    expired: 0,
+    failed: 0,
+    rate_limited: 0,
+  };
+  const ACCOUNT_QUEUE_STATE = {
+    queue: {
+      id: 3,
+      name: "Account queue",
+      status: "idle",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      started_at: null,
+      paused_at: null,
+      stopped_at: null,
+      completed_at: null,
+      account_id: 4,
+    },
+    items: [ACCOUNT_QUEUE_ITEM],
+    counts: COUNTS,
+    total: 1,
+  };
+  const BATCH_SUMMARY = {
+    total: 2,
+    eligible: 1,
+    added: 1,
+    approval_required: 1,
+    already_member: 0,
+    invalid: 0,
+    expired: 0,
+    unavailable: 0,
+    needs_validation: 0,
+    duplicate_batch: 0,
+    duplicate_queue: 0,
+    missing: 0,
+    already_queued: 0,
+  };
+  const BATCH_ENTRIES = [
+    {
+      link_id: 11,
+      display: "t.me/community",
+      link_type: "public_username",
+      status: "active",
+      effective_status: "active",
+      access_requirement: "direct",
+      outcome: "eligible",
+      eligible: true,
+      requires_approval: false,
+      needs_validation: false,
+      added: false,
+    },
+    {
+      link_id: 12,
+      display: "https://t.me/+••••••••",
+      link_type: "private_invite",
+      status: "active",
+      effective_status: "active",
+      access_requirement: "approval_required",
+      outcome: "approval_required",
+      eligible: true,
+      requires_approval: true,
+      needs_validation: false,
+      added: false,
+    },
+  ];
+
+  it("previews and adds queue batches with link ids", async () => {
+    const { calls, fetchImpl } = recordingFetch((url) =>
+      url.endsWith("/batch")
+        ? jsonResponse({
+            entries: BATCH_ENTRIES.map((entry) => ({ ...entry, added: true })),
+            summary: BATCH_SUMMARY,
+            queue: ACCOUNT_QUEUE_STATE,
+          })
+        : jsonResponse({ entries: BATCH_ENTRIES, summary: BATCH_SUMMARY })
+    );
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+
+    const preview = await client.previewAccountQueueBatch(4, [11, 12]);
+    const added = await client.addAccountQueueBatch(4, [11, 12]);
+
+    assert.deepEqual(
+      calls.map((call) => [call.init.method, new URL(call.url).pathname]),
+      [
+        ["POST", "/api/v1/accounts/4/queue/batch/preview"],
+        ["POST", "/api/v1/accounts/4/queue/batch"],
+      ]
+    );
+    assert.deepEqual(JSON.parse(calls[0].init.body), { link_ids: [11, 12] });
+    assert.deepEqual(JSON.parse(calls[1].init.body), { link_ids: [11, 12] });
+    assert.equal(preview.ok && preview.data.summary.eligible, 1);
+    assert.equal(preview.ok && preview.data.entries[1].outcome, "approval_required");
+    assert.equal(added.ok && added.data.queue.queue.accountId, 4);
+    assert.equal(added.ok && added.data.queue.items[0].collectedLinkId, 11);
+    assert.equal(added.ok && added.data.queue.items[0].batchNumber, 2);
+    assert.equal(added.ok && added.data.queue.queue.status, "idle");
+  });
+
+  it("runs account-scoped queue lifecycle and export calls", async () => {
+    const responses = [
+      jsonResponse(ACCOUNT_QUEUE_STATE),
+      jsonResponse({ ...ACCOUNT_QUEUE_STATE, queue: { ...ACCOUNT_QUEUE_STATE.queue, status: "running" } }),
+      jsonResponse({ ...ACCOUNT_QUEUE_STATE, queue: { ...ACCOUNT_QUEUE_STATE.queue, status: "paused" } }),
+      jsonResponse({ ...ACCOUNT_QUEUE_STATE, queue: { ...ACCOUNT_QUEUE_STATE.queue, status: "running" } }),
+      jsonResponse({ ...ACCOUNT_QUEUE_STATE, queue: { ...ACCOUNT_QUEUE_STATE.queue, status: "stopped" } }),
+      jsonResponse(ACCOUNT_QUEUE_STATE),
+      jsonResponse(ACCOUNT_QUEUE_STATE),
+      jsonResponse({ removed: 1, state: ACCOUNT_QUEUE_STATE }),
+      jsonResponse({
+        filename: "telejoin-account-4-queue-20260101-120000.csv",
+        content: "position,status\r\n1,joined\r\n",
+        row_count: 1,
+        truncated: false,
+        includes_plaintext_invites: true,
+      }),
+    ];
+    let index = 0;
+    const { calls, fetchImpl } = recordingFetch(() => responses[index++]);
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+
+    const state = await client.getAccountQueue(4);
+    const started = await client.startAccountQueue(4, true);
+    const paused = await client.pauseAccountQueue(4);
+    const resumed = await client.resumeAccountQueue(4);
+    const stopped = await client.stopAccountQueue(4);
+    const retried = await client.retryAccountQueueItem(4, 7);
+    const removed = await client.removeAccountQueueItem(4, 7);
+    const cleared = await client.clearAccountCompleted(4);
+    const exported = await client.exportAccountQueue(4, true);
+
+    assert.deepEqual(
+      calls.map((call) => [call.init.method, new URL(call.url).pathname]),
+      [
+        ["GET", "/api/v1/accounts/4/queue"],
+        ["POST", "/api/v1/accounts/4/queue/start"],
+        ["POST", "/api/v1/accounts/4/queue/pause"],
+        ["POST", "/api/v1/accounts/4/queue/resume"],
+        ["POST", "/api/v1/accounts/4/queue/stop"],
+        ["POST", "/api/v1/accounts/4/queue/items/7/retry"],
+        ["DELETE", "/api/v1/accounts/4/queue/items/7"],
+        ["POST", "/api/v1/accounts/4/queue/clear-completed"],
+        ["POST", "/api/v1/accounts/4/queue/export"],
+      ]
+    );
+    assert.deepEqual(JSON.parse(calls[1].init.body), { confirmed: true });
+    assert.deepEqual(JSON.parse(calls[8].init.body), { confirmed: true });
+    assert.equal(state.ok && state.data.queue.accountId, 4);
+    assert.equal(started.ok && started.data.queue.status, "running");
+    assert.equal(paused.ok && paused.data.queue.status, "paused");
+    assert.equal(resumed.ok && resumed.data.queue.status, "running");
+    assert.equal(stopped.ok && stopped.data.queue.status, "stopped");
+    assert.equal(retried.ok && retried.data.items[0].status, "pending");
+    assert.equal(removed.ok && removed.data.items[0].id, 7);
+    assert.equal(cleared.ok && cleared.data.removed, 1);
+    assert.equal(exported.ok && exported.data.rowCount, 1);
+  });
+
+  it("rejects invalid batch selections and account ids before fetching", async () => {
+    const { calls, fetchImpl } = recordingFetch(() => jsonResponse({}));
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+    const results = [
+      await client.previewAccountQueueBatch(4, []),
+      await client.addAccountQueueBatch(4, [0]),
+      await client.addAccountQueueBatch(4, Array.from({ length: 5001 }, (_, index) => index + 1)),
+      await client.previewAccountQueueBatch(4, ["11"]),
+      await client.getAccountQueue(0),
+      await client.startAccountQueue(0, true),
+      await client.pauseAccountQueue(-1),
+      await client.resumeAccountQueue(1.5),
+      await client.stopAccountQueue(0),
+      await client.retryAccountQueueItem(4, 0),
+      await client.removeAccountQueueItem(0, 7),
+      await client.clearAccountCompleted(0),
+      await client.exportAccountQueue(0, true),
+    ];
+    for (const result of results) {
+      assert.equal(result.ok, false);
+    }
+    assert.equal(calls.length, 0);
+  });
+
+  it("lists and exports account history and gets account dashboard", async () => {
+    const EVENT = {
+      id: 21,
+      event_type: "queue_batch_added",
+      queue_id: 3,
+      queue_item_id: null,
+      account_id: 4,
+      message: "Added 1 link from collected links.",
+      details: { added: 1 },
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    const responses = [
+      jsonResponse({ events: [EVENT], total: 1, limit: 10, offset: 0 }),
+      jsonResponse({
+        queue: ACCOUNT_QUEUE_STATE.queue,
+        counts: COUNTS,
+        total: 1,
+        finished: 0,
+        successful: 0,
+        success_rate: null,
+        needs_attention: 0,
+        pending: 1,
+        processed_last_7_days: 0,
+        joined_last_7_days: 0,
+        history_total: 1,
+        events_last_7_days: 1,
+        last_activity_at: "2026-01-01T00:00:00Z",
+        recent_events: [EVENT],
+      }),
+      jsonResponse({
+        filename: "telejoin-account-4-history-20260101-120000.csv",
+        content: "id,event_type\r\n21,queue_batch_added\r\n",
+        row_count: 1,
+        truncated: false,
+        includes_plaintext_invites: false,
+      }),
+    ];
+    let index = 0;
+    const { calls, fetchImpl } = recordingFetch(() => responses[index++]);
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+
+    const history = await client.listAccountHistory(4, {
+      limit: 10,
+      offset: 2,
+      query: "alpha",
+      eventType: "queue_batch_added",
+    });
+    const dashboard = await client.getAccountDashboard(4);
+    const exported = await client.exportAccountHistory(4, {
+      query: "alpha",
+      eventType: "queue_batch_added",
+    });
+
+    assert.equal(
+      calls[0].url,
+      "http://127.0.0.1:7777/api/v1/accounts/4/history?limit=10&offset=2&query=alpha&event_type=queue_batch_added"
+    );
+    assert.equal(calls[1].url, "http://127.0.0.1:7777/api/v1/accounts/4/dashboard");
+    assert.equal(calls[2].url, "http://127.0.0.1:7777/api/v1/accounts/4/history/export");
+    assert.equal(calls[2].init.method, "POST");
+    assert.deepEqual(JSON.parse(calls[2].init.body), {
+      confirmed: true,
+      query: "alpha",
+      event_type: "queue_batch_added",
+    });
+    assert.equal(history.ok && history.data.events[0].accountId, 4);
+    assert.equal(dashboard.ok && dashboard.data.recentEvents[0].accountId, 4);
+    assert.equal(dashboard.ok && dashboard.data.queue.accountId, 4);
+    assert.equal(exported.ok && exported.data.rowCount, 1);
+  });
+
+  it("rejects malformed batch payloads and invalid account history inputs", async () => {
+    for (const body of [
+      { entries: [{ ...BATCH_ENTRIES[0], outcome: "maybe" }], summary: BATCH_SUMMARY },
+      { entries: BATCH_ENTRIES, summary: { ...BATCH_SUMMARY, eligible: "1" } },
+      { entries: "nope", summary: BATCH_SUMMARY },
+    ]) {
+      const { fetchImpl } = recordingFetch(() => jsonResponse(body));
+      const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+      const result = await client.previewAccountQueueBatch(4, [11]);
+      assert.equal(result.ok, false, JSON.stringify(body));
+    }
+    const { calls, fetchImpl } = recordingFetch(() => jsonResponse({}));
+    const client = new BackendClient({ port: 7777, token: TOKEN, fetchImpl });
+    const results = [
+      await client.listAccountHistory(4, { limit: 0 }),
+      await client.listAccountHistory(4, { limit: 201 }),
+      await client.listAccountHistory(4, { offset: -1 }),
+      await client.listAccountHistory(4, { query: "x".repeat(121) }),
+      await client.listAccountHistory(4, { eventType: "x".repeat(65) }),
+      await client.getAccountDashboard(0),
+      await client.exportAccountHistory(4, { query: "x".repeat(121) }),
+      await client.exportAccountHistory(4, { eventType: "x".repeat(65) }),
+    ];
+    for (const result of results) {
+      assert.equal(result.ok, false);
+    }
+    assert.equal(calls.length, 0);
   });
 });

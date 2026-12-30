@@ -107,7 +107,7 @@ Run all backend tests from the repository root:
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-Expected final line: `225 passed, 1 warning` (one third-party deprecation warning from Starlette's TestClient is expected and harmless). The suite takes under two minutes because `test_run_backend.py` starts the real backend process several times.
+Expected final line: `259 passed, 1 warning` (one third-party deprecation warning from Starlette's TestClient is expected and harmless). The suite takes under two minutes because `test_run_backend.py` starts the real backend process several times.
 
 Run only the fast tests while developing:
 
@@ -115,7 +115,7 @@ Run only the fast tests while developing:
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q --ignore=backend\tests\test_run_backend.py
 ```
 
-Expected final line: `205 passed, 1 warning`. The Milestone 4-8–7 tests (`test_session_crypto.py`, `test_telegram_auth.py`, `test_queue_api.py`, `test_join_worker.py`, `test_m7_api.py`) need Windows because they use real DPAPI calls, and they never contact Telegram: fakes are injected through `create_app(...)` and the join worker uses protocol-shaped fake Telethon clients and a mutable clock.
+Expected final line: `253 passed, 1 warning`. The Milestone 4-8–7 tests (`test_session_crypto.py`, `test_telegram_auth.py`, `test_queue_api.py`, `test_join_worker.py`, `test_m7_api.py`) and the V2 tests (`test_migrations_v2.py`, `test_accounts_api.py`, `test_links_api.py`, `test_account_data_api.py`, `test_account_worker.py`) need Windows because they use real DPAPI calls, and they never contact Telegram: fakes are injected through `create_app(...)` and the join worker uses protocol-shaped fake Telethon clients and a mutable clock.
 
 To install the Milestone 4 backend dependencies on a fresh checkout:
 
@@ -123,7 +123,7 @@ To install the Milestone 4 backend dependencies on a fresh checkout:
 backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
 ```
 
-The manual test flow in section 8 of [backend.md](backend.md) also works for Telegram endpoints (all relayed through the local backend). For the real sign-in UI use `npm start` and open **Telegram account**.
+The manual test flow in section 8 of [backend.md](backend.md) also works for Telegram endpoints (all relayed through the local backend). For the real sign-in UI use `npm start` and open **Telegram accounts**.
 
 Optional: inspect the pinned runtime environment:
 
@@ -151,12 +151,12 @@ backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 Expected results:
 
 - `npm run typecheck` exits with code 0 and no output.
-- `npm run test:unit` prints `tests 79`, `pass 79`, `fail 0` (about 30 seconds; one test starts the real Python backend and restarts it). Includes backend client parsing for queue/history/settings/dashboard/renderer network policy, export endpoints, explicit start/export/delete confirmation validation, notification watcher behavior, data-reset safety (including the child-process cwd sentinel), and preload channel sync.
+- `npm run test:unit` prints `tests 105`, `pass 105`, `fail 0` (one test starts the real Python backend and restarts it). Includes backend client parsing for V1/V2 queue/history/settings/dashboard/link/account/batch APIs and renderer network policy, export endpoints, explicit V1/V2 start/export/delete confirmation validation, notification watcher behavior (including multi-account queues), data-reset safety (including the child-process cwd sentinel), and preload channel sync.
 - `npm run test:smoke` runs two real Electron launches (hidden window, temporary data folder):
   - success path: `[smoke] PASSED: ready (version 0.1.0, schema 0002_v2_account_ownership, port <port>), graceful stop, no orphans`
   - failure path: `[smoke] PASSED: failure path OK (code exited_early, renderer ready, no orphans)`
-- `npm run test:e2e` prints `[e2e] PASSED: 32 checks, backend ready, settings/queue/history/dashboard verified, no secret leakage, graceful stop, no orphans`.
-- Backend pytest prints `225 passed, 1 warning` (`219 passed, 1 warning` without the subprocess tests).
+- `npm run test:e2e` prints `[e2e] PASSED: 37 checks, backend ready, settings/queue/history/dashboard verified, no secret leakage, graceful stop, no orphans`.
+- Backend pytest prints `259 passed, 1 warning` (`253 passed, 1 warning` without the subprocess tests).
 
 Run the app manually:
 
@@ -164,10 +164,9 @@ Run the app manually:
 npm start
 ```
 
-Open **Telegram account** in the sidebar and sign in with your own account:
-API credentials from `my.telegram.org`, your phone number in international format, the login code Telegram sends, and your two-step password if enabled. Afterward the dashboard and account page show the connected account, and **Verify connection** re-checks the stored encrypted session with Telegram. **Disconnect** revokes the session and removes the encrypted session file. You can delete `%LOCALAPPDATA%\TeleJoinManager\` if you want a clean state, but that also removes the database and backups.
+Open **Telegram accounts** in the sidebar. Save the app-level API ID and API hash from `my.telegram.org` once (they are stored encrypted and never shown again), then **Add account** with your phone number in international format, the login code Telegram sends, and your two-step password if enabled. Use the sidebar account switcher to move between accounts; any upgraded V1 data appears as a read-only **Legacy V1 data** entry. Afterward the dashboard and account page show the active account, and **Verify** re-checks the stored encrypted session with Telegram. **Disconnect** revokes the session and removes that account's encrypted session file. You can delete `%LOCALAPPDATA%\TeleJoinManager\` if you want a clean state, but that also removes the database and backups.
 
-Then open **Add links**, paste up to 50 public usernames, post links, private invites, or `tg://` links, click **Review links**, and add the valid, non-duplicate entries. Open **Queue** to see the persistent queue: Start (requires a connected account and opens an explicit confirmation dialog), Pause, Resume, Stop, Retry/Remove items, and Clear finished. While the queue is running it processes links one at a time through Telethon, verifies membership before reporting `joined`, stores `FloodWait` retry times, and pauses on genuine connection or session failures. Pause and Stop let the current Telegram call finish before stopping; closing the app stops the worker, saves any in-flight result, pauses the queue, disconnects Telethon, and checkpoints SQLite. Open **History** to see the local activity recorded for those actions and join outcomes. Only test with a real account deliberately; automated tests never contact Telegram.
+Then open **Link library**, paste message text/links (up to 120,000 characters per request), **Extract preview** or **Add to library**, and review the masked/duplicate results. Validate collected links, set or clear manual overrides, copy a link through the main process, or remove it with confirmation. Open **Queue**, select collected links, preview the batch (eligible / approval required / needs validation / already member / duplicates / invalid / expired), add the eligible links, and use Start (requires a connected account and an explicit confirmation dialog), Pause, Resume, Stop, Retry/Remove items, and Clear finished. While the queue is running it processes links one at a time through Telethon across accounts, verifies membership before reporting `joined`, stores `FloodWait` retry times, and pauses on genuine connection or session failures. Pause and Stop let the current Telegram call finish before stopping; closing the app stops the worker, saves any in-flight result, pauses the queue, disconnects Telethon, and checkpoints SQLite. Open **History** to see the account-scoped activity recorded for those actions and join outcomes. Only test with real accounts deliberately; automated tests never contact Telegram. The V1-compatible `TelegramScreen.tsx` / `AddLinksScreen.tsx` sources remain in the tree but the V2 sidebar routes to Telegram accounts and Link library.
 
 Milestone 7 additions to try in the same run:
 
@@ -193,6 +192,13 @@ Milestone 9 additions and release build:
 - The installer is unsigned; SmartScreen may warn. Verify `release\TeleJoin-Manager-Setup.exe.sha256` against `Get-FileHash ... -Algorithm SHA256` before sharing or installing.
 - Follow the packaged-app verification and clean-machine checklist in [qa.md](qa.md) section 3. The packaged app ignores `TELEJOIN_DATA_DIR_OVERRIDE`; for isolated local tests, launch it with `LOCALAPPDATA` and `APPDATA` pointed at a temporary directory.
 - On a machine with slow or blocked GitHub downloads, electron-builder's first build downloads Electron, NSIS, winCodeSign, and 7-Zip archives into `%LOCALAPPDATA%\electron-builder\Cache` and `%LOCALAPPDATA%\electron\Cache`. Pre-seeding those verified caches or using a reliable mirror avoids timeouts; no cache content is stored in the repository.
+
+V2 multi-account upgrade verification:
+
+- V2 backend tests are part of the full pytest run above (`259 passed, 1 warning`; fast subset `253 passed, 1 warning`): migration/backfill/pinned backup, app-level credentials + multi-account sessions, account-scoped links/batch queue/history/dashboard/exports, and the multi-account sequential worker.
+- `npm run test:unit` passes 105 tests and `npm run test:e2e` passes 37 checks, including V2 IPC allowlist/validation/confirmation gates, account-scoped notification watching, and V2 device/preload coverage.
+- After `npm run dist`, run `npm run test:packaged` (`backend\.venv\Scripts\python.exe scripts\verify_packaged.py`) to verify the built package without touching real user data. It checks the installer checksum/layout, bundled V1+V2 migrations, fresh packaged backend handshake/auth/docs 404/shutdown/no token leak, packaged backend V1→V2 upgrade with data preservation and pinned `backups\pre-v2\` backup, and packaged Electron startup/graceful-close/no-orphan checks in fresh and V1-upgrade modes using redirected `LOCALAPPDATA`/`APPDATA` (packaged builds ignore `TELEJOIN_DATA_DIR_OVERRIDE`).
+- The final V2 installer was built on this machine at 142.06 MB with SHA-256 `f0e5e0650fb7d97f85fcfebe6444700c2f6276f8faa2cbd9af0313ca68aed76b`. The script does not run the NSIS installer; repeat install/upgrade/uninstall and interactive checks in a disposable clean environment per [qa.md](qa.md) section 3 before public distribution.
 
 Close the window to shut it down; check Task Manager (or `Get-Process python -ErrorAction SilentlyContinue` for development, or `Get-Process telejoin-backend -ErrorAction SilentlyContinue` for the packaged app) and confirm no backend process remains. Manual runs store data in `%LOCALAPPDATA%\TeleJoinManager\`; remove that folder only if you do not need the data (or use **Settings → Delete all local data**).
 
@@ -244,3 +250,4 @@ Each milestone follows the same loop:
 - Milestone 7 (done): dashboard analytics, history search/filter, validated settings (theme and notification preferences), confirmed history/queue CSV export, native Windows notifications, and safe delete-all-local-data added with no new dependencies.
 - Milestone 8 (done): security hardening, request/transport/logging/schema safeguards, renderer network block, stronger data-reset validation, and the real Electron E2E scenario added with no new dependencies.
 - Milestone 9 (done): PyInstaller 6.22.3 and electron-builder 26.18.0 added for release builds; `telejoin-backend.exe` one-directory bundle, NSIS per-user installer, custom desktop-shortcut page, icon, and SHA-256 checksum script implemented. Remaining manual gate: run the clean-machine/Windows Sandbox checklist in [qa.md](qa.md) before public distribution; code signing and auto-update are not implemented.
+- V2 multi-account upgrade (done, local packaged verification passed): schema/migration/backup (2A), app-level encrypted credentials + multi-account lifecycle/sessions (2B), account-scoped links/batch queue/history/dashboard/exports + multi-account sequential worker (2C), V2 desktop pages/IPC/preload (2D), and V2 installer/docs/local packaged verification. Remaining manual gate: clean-machine/Windows Sandbox validation including a V2 installer install/upgrade/uninstall pass. Known scope limits: app-level settings (no per-account settings UI yet), soft-removed accounts retained, live Telegram flows require manual testing with owned accounts.

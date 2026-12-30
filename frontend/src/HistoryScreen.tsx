@@ -127,8 +127,10 @@ function EventRow({ event }: { event: HistoryEvent }) {
 
 export default function HistoryScreen({
   onOpenAddLinks,
+  accountId = null,
 }: {
   onOpenAddLinks: () => void;
+  accountId?: number | null;
 }) {
   const [events, setEvents] = useState<HistoryEvent[]>([]);
   const [total, setTotal] = useState(0);
@@ -162,12 +164,16 @@ export default function HistoryScreen({
       requestIdRef.current = requestId;
       setLoading(mode);
       try {
-        const result = await history.list({
+        const query = {
           limit,
           offset,
           query: filters.query || undefined,
           eventType: filters.eventType || undefined,
-        });
+        };
+        const result =
+          typeof accountId === "number"
+            ? await history.listAccount(accountId, query)
+            : await history.list(query);
         if (requestIdRef.current !== requestId) {
           return;
         }
@@ -191,10 +197,17 @@ export default function HistoryScreen({
         }
       }
     },
-    []
+    [accountId]
   );
 
   useEffect(() => {
+    setEvents([]);
+    setTotal(0);
+    setLoaded(false);
+    setSearchDraft("");
+    setEventTypeDraft("");
+    setApplied(EMPTY_FILTERS);
+    setNotice(null);
     void fetchPage(0, PAGE_SIZE, "initial", EMPTY_FILTERS);
   }, [fetchPage]);
 
@@ -257,7 +270,10 @@ export default function HistoryScreen({
         query: applied.query || null,
         eventType: applied.eventType || null,
       };
-      const result = await history.exportCsv(input);
+      const result =
+        typeof accountId === "number"
+          ? await history.exportAccountCsv(accountId, input)
+          : await history.exportCsv(input);
       if (!result.ok) {
         setExportError(result.error);
         return;

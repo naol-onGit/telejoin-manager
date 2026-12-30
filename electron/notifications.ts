@@ -13,6 +13,7 @@ import type {
   QueueItemStatus,
   QueueState,
   QueueStatus,
+  TelegramAccountsResponse,
   TelegramResult,
 } from "./backend/backend-client";
 
@@ -24,6 +25,8 @@ export interface NotificationPayload {
 export interface NotificationBackend {
   getQueue(): Promise<TelegramResult<QueueState>>;
   getSettings(): Promise<TelegramResult<AppSettings>>;
+  listAccounts?(): Promise<TelegramResult<TelegramAccountsResponse>>;
+  getAccountQueue?(accountId: number): Promise<TelegramResult<QueueState>>;
 }
 
 export interface QueueNotificationWatcherOptions {
@@ -108,7 +111,7 @@ export class QueueNotificationWatcher {
   private readonly intervalMs: number;
   private readonly log: (message: string) => void;
   private timer: NodeJS.Timeout | null = null;
-  private previous: QueueSnapshot | null = null;
+  private previous: Map<string, QueueSnapshot> | null = null;
   private polling = false;
   private stopped = false;
 
@@ -144,28 +147,25 @@ export class QueueNotificationWatcher {
     }
     this.polling = true;
     try {
-      let queueResult: TelegramResult<QueueState>;
-      let settingsResult: TelegramResult<AppSettings>;
-      try {
-        [queueResult, settingsResult] = await Promise.all([
-          this.client.getQueue(),
-          this.client.getSettings(),
-        ]);
-      } catch {
-        return;
-      }
-      if (!queueResult.ok || !settingsResult.ok) {
+      const snapshotSet = await this.readSnapshots();
+      if (snapshotSet === null) {
         return;
       }
 
-      const current = snapshotOf(queueResult.data);
-      const previous = this.previous;
-      this.previous = current;
-      if (previous === null) {
+      const previousByScope = this.previous;
+      this.previous = snapshotSet.snapshots;
+      if (previousByScope === null) {
         return;
       }
 
-      const payloads = this.evaluate(previous, current, settingsResult.data);
+      const payloads: NotificationPayload[] = [];
+      for (const [scope, current] of snapshotSet.snapshots) {
+        const previous = previousByScope.get(scope);
+        if (!previous) {
+          continue;
+        }
+        payloads.push(...this.evaluate(previous, current, snapshotSet.settings));
+      }
       for (const payload of payloads) {
         try {
           this.notifySink(payload);
@@ -175,6 +175,62 @@ export class QueueNotificationWatcher {
       }
     } finally {
       this.polling = false;
+    }
+  }
+
+  /**
+   * Snapshots every active Telegram account's queue when the client exposes
+   * account APIs (V2), falling back to the V1-compatible queue endpoint for
+   * legacy data or test doubles.
+   */
+  private async readSnapshots(): Promise<{
+    snapshots: Map<string, QueueSnapshot>;
+    settings: AppSettings;
+  } | null> {
+    try {
+      const settingsResult = await this.client.getSettings();
+      if (!settingsResult.ok) {
+        return null;
+      }
+      const scopes = new Map<string, QueueSnapshot>();
+      const supportsAccounts =
+        typeof this.client.listAccounts === "function" &&
+        typeof this.client.getAccountQueue === "function";
+      if (supportsAccounts) {
+        const accountsResult = await this.client.listAccounts!();
+        if (!accountsResult.ok) {
+          return null;
+        }
+        const accounts = accountsResult.data.accounts.filter(
+          (account) => account.accountKind === "telegram" && account.removedAt === null
+        );
+        if (accounts.length > 0) {
+          const queueResults = await Promise.all(
+            accounts.map((account) => this.client.getAccountQueue!(account.id))
+          );
+          accounts.forEach((account, index) => {
+            const result = queueResults[index];
+            if (result.ok) {
+              scopes.set(`account:${account.id}`, snapshotOf(result.data));
+            }
+          });
+        } else {
+          const queueResult = await this.client.getQueue();
+          if (!queueResult.ok) {
+            return null;
+          }
+          scopes.set("legacy", snapshotOf(queueResult.data));
+        }
+      } else {
+        const queueResult = await this.client.getQueue();
+        if (!queueResult.ok) {
+          return null;
+        }
+        scopes.set("default", snapshotOf(queueResult.data));
+      }
+      return { snapshots: scopes, settings: settingsResult.data };
+    } catch {
+      return null;
     }
   }
 

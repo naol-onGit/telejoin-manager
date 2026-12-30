@@ -23,6 +23,16 @@ export const HISTORY_EVENT_LABELS: Record<string, string> = {
   item_failed: "Join failed",
   item_rate_limited: "Rate limited",
   queue_completed: "Queue completed",
+  link_validated: "Link validated",
+  link_override: "Link status override",
+  link_removed: "Link removed",
+  account_connected: "Account connected",
+  account_disconnected: "Account disconnected",
+  account_removed: "Account removed",
+  account_verified: "Account verified",
+  credentials_saved: "API credentials saved",
+  credentials_deleted: "API credentials deleted",
+  queue_batch_added: "Batch added to queue",
 };
 
 export function historyEventLabel(eventType: string): string {

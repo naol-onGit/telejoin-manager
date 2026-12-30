@@ -15,7 +15,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { app, BrowserWindow, dialog, Menu, Notification, session, type WebContents } from "electron";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  Menu,
+  Notification,
+  session,
+  type WebContents,
+} from "electron";
 
 import { BackendManager } from "./backend/backend-manager";
 import { resolveBackendCommand } from "./backend/backend-locator";
@@ -457,6 +466,9 @@ async function run(): Promise<void> {
     },
     saveCsv: saveCsvWithDialog,
     deleteAllLocalData,
+    writeClipboard: (text: string) => {
+      clipboard.writeText(text);
+    },
   });
 
   function createWindow(): BrowserWindow {

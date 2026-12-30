@@ -106,7 +106,7 @@ See [Local data and sessions](#7-local-data-and-sessions).
 
 - **Telethon only** for account operations. The Bot API is not part of the desktop architecture.
 - App-level Telegram API credentials (`api_id`/`api_hash`) are configured once, stored encrypted, and never returned to the renderer.
-- Multiple independent Telegram accounts are supported. Each account has its own encrypted session file, collected links, queue, history, dashboard, settings, and connection status; ownership is enforced in the backend.
+- Multiple independent Telegram accounts are supported. Each account has its own encrypted session file, collected links, queue, history, dashboard, and connection status; ownership is enforced in the backend. Theme/notification preferences and app-level Telegram API credentials are shared across accounts; per-account settings storage exists in the schema but is not wired to an API/UI yet.
 - Authentication: phone number -> login code -> optional two-step password -> encrypted per-account Telethon session.
 - Public links: resolve the username and verify the target is a group or channel. Reads and validation never join.
 - Private invitations: inspect the invite hash, detect already-member, invalid, expired, and approval-required states, then join only after explicit user start.
@@ -196,7 +196,7 @@ Allowed transitions are enforced by the queue service, not by API callers.
 | Table | Purpose |
 |---|---|
 | `telegram_account` | Multiple account records (V1 single row preserved on upgrade): Telegram user ID, username, display name, masked phone, session reference, account kind, connection status, timestamps |
-| `account_settings` | Per-account key/value settings as JSON text |
+| `account_settings` | Per-account key/value settings as JSON text (schema foundation; current theme/notification settings remain app-level in `app_settings`) |
 | `collected_links` | Account-scoped public/private links with separate visibility, access requirement, validation status, manual override, and soft removal |
 | `queues` | Account-owned queue name, status, timestamps |
 | `queue_items` | Link, type, encrypted private invite, fingerprint, community metadata, status, retry time, attempt count, error details, batch fields, collected-link reference, timestamps |

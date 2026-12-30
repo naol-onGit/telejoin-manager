@@ -63,6 +63,56 @@ export interface TelegramActionResponse {
   status: string;
 }
 
+export interface TelegramCredentialsStatus {
+  configured: boolean;
+}
+
+export interface TelegramCredentialsInput {
+  apiId: number;
+  apiHash: string;
+}
+
+export type AccountKind = "telegram" | "legacy_v1";
+export type AccountConnectionStatus = "connected" | "disconnected" | "attention" | "removed";
+
+export interface TelegramAccountRecord {
+  id: number;
+  accountKind: AccountKind;
+  connectionStatus: AccountConnectionStatus;
+  connected: boolean;
+  readOnly: boolean;
+  telegramUserId: number | null;
+  username: string | null;
+  displayName: string | null;
+  phoneMasked: string | null;
+  connectedAt: string | null;
+  lastVerifiedAt: string | null;
+  removedAt: string | null;
+}
+
+export interface AccountAuthStartInput {
+  phone: string;
+  accountId?: number | null;
+}
+
+export interface AccountAuthStartResult {
+  status: "code_sent";
+  phoneMasked: string;
+  codeType: string | null;
+  timeoutSeconds: number | null;
+  nextCodeType: string | null;
+  targetAccountId: number | null;
+}
+
+export interface AccountAuthVerifyResult {
+  status: "connected" | "password_required";
+  account: TelegramAccountRecord | null;
+}
+
+export interface TelegramAccountsResponse {
+  accounts: TelegramAccountRecord[];
+}
+
 export type QueueStatus = "idle" | "running" | "paused" | "stopped" | "completed";
 
 export type QueueItemStatus =
@@ -128,6 +178,7 @@ export interface QueueInfo {
   pausedAt: string | null;
   stoppedAt: string | null;
   completedAt: string | null;
+  accountId: number | null;
 }
 
 export interface QueueItem {
@@ -149,6 +200,9 @@ export interface QueueItem {
   createdAt: string;
   updatedAt: string;
   processedAt: string | null;
+  collectedLinkId: number | null;
+  batchNumber: number | null;
+  batchPosition: number | null;
 }
 
 export type QueueCounts = Record<QueueItemStatus, number>;
@@ -176,6 +230,7 @@ export interface HistoryEvent {
   eventType: string;
   queueId: number | null;
   queueItemId: number | null;
+  accountId: number | null;
   message: string;
   details: Record<string, unknown> | null;
   createdAt: string;
@@ -234,6 +289,178 @@ export interface HistoryExportInput {
   eventType?: string | null;
 }
 
+export type CollectedLinkStatus =
+  | "pending_validation"
+  | "active"
+  | "expired"
+  | "invalid"
+  | "joined"
+  | "already_member"
+  | "approval_pending"
+  | "failed"
+  | "rate_limited";
+
+export type LinkAccessRequirement = "direct" | "approval_required" | "unknown";
+
+export interface CollectedLinkRecord {
+  id: number;
+  accountId: number;
+  linkType: LinkType;
+  display: string;
+  publicUsername: string | null;
+  normalizedUrl: string | null;
+  originalUrl: string | null;
+  communityId: number | null;
+  communityName: string | null;
+  communityUsername: string | null;
+  accessRequirement: LinkAccessRequirement;
+  status: string;
+  effectiveStatus: string;
+  manualOverrideStatus: string | null;
+  manualOverrideNote: string | null;
+  manualOverrideAt: string | null;
+  lastValidatedAt: string | null;
+  validationEvidenceCode: string | null;
+  validationEvidenceMessage: string | null;
+  addedAt: string;
+  updatedAt: string;
+  removedAt: string | null;
+}
+
+export type CollectedLinkReviewStatus =
+  | "ready"
+  | "added"
+  | "duplicate_library"
+  | "duplicate_batch"
+  | "invalid";
+
+export interface CollectedLinkReviewEntry {
+  index: number;
+  status: CollectedLinkReviewStatus;
+  linkId: number | null;
+  linkType: LinkType | null;
+  display: string;
+  rawDisplay: string;
+  publicUsername: string | null;
+  normalizedUrl: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export interface CollectedLinkExtractSummary {
+  total: number;
+  ready: number;
+  duplicateLibrary: number;
+  duplicateBatch: number;
+  invalid: number;
+}
+
+export interface CollectedLinkAddSummary {
+  total: number;
+  added: number;
+  duplicateLibrary: number;
+  duplicateBatch: number;
+  invalid: number;
+}
+
+export interface CollectedLinkExtractResult {
+  entries: CollectedLinkReviewEntry[];
+  summary: CollectedLinkExtractSummary;
+}
+
+export interface CollectedLinkAddResult {
+  entries: CollectedLinkReviewEntry[];
+  summary: CollectedLinkAddSummary;
+}
+
+export interface CollectedLinkListQuery {
+  status?: string | null;
+  accessRequirement?: LinkAccessRequirement | null;
+  search?: string | null;
+  includeRemoved?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CollectedLinkListPage {
+  links: CollectedLinkRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+  counts: Record<string, number>;
+}
+
+export interface CollectedLinkOverrideInput {
+  status: CollectedLinkStatus | null;
+  note?: string | null;
+}
+
+export interface LinkCopyResolution {
+  linkId: number;
+  linkType: LinkType;
+  url: string;
+}
+
+export interface LinkCopyOutcome {
+  linkId: number;
+  linkType: LinkType;
+  copied: boolean;
+}
+
+export type QueueBatchOutcome =
+  | "eligible"
+  | "approval_required"
+  | "needs_validation"
+  | "already_member"
+  | "invalid"
+  | "expired"
+  | "unavailable"
+  | "duplicate_batch"
+  | "duplicate_queue"
+  | "already_queued"
+  | "missing";
+
+export interface QueueBatchEntry {
+  linkId: number;
+  display: string | null;
+  linkType: LinkType | null;
+  status: string | null;
+  effectiveStatus: string | null;
+  accessRequirement: LinkAccessRequirement | null;
+  outcome: QueueBatchOutcome;
+  eligible: boolean;
+  requiresApproval: boolean;
+  needsValidation: boolean;
+  added: boolean;
+}
+
+export interface QueueBatchSummary {
+  total: number;
+  eligible: number;
+  added: number;
+  approvalRequired: number;
+  alreadyMember: number;
+  invalid: number;
+  expired: number;
+  unavailable: number;
+  needsValidation: number;
+  duplicateBatch: number;
+  duplicateQueue: number;
+  missing: number;
+  alreadyQueued: number;
+}
+
+export interface QueueBatchPreview {
+  entries: QueueBatchEntry[];
+  summary: QueueBatchSummary;
+}
+
+export interface QueueBatchAddResult {
+  entries: QueueBatchEntry[];
+  summary: QueueBatchSummary;
+  queue: QueueState;
+}
+
 export interface TelegramActionError {
   code: string;
   message: string;
@@ -285,6 +512,49 @@ const LINK_REVIEW_STATUSES: readonly LinkReviewStatus[] = [
   "duplicate_batch",
   "duplicate_queue",
   "invalid",
+];
+const ACCOUNT_KINDS: readonly AccountKind[] = ["telegram", "legacy_v1"];
+const ACCOUNT_CONNECTION_STATUSES: readonly AccountConnectionStatus[] = [
+  "connected",
+  "disconnected",
+  "attention",
+  "removed",
+];
+const ACCESS_REQUIREMENTS: readonly LinkAccessRequirement[] = [
+  "direct",
+  "approval_required",
+  "unknown",
+];
+const COLLECTED_LINK_REVIEW_STATUSES: readonly CollectedLinkReviewStatus[] = [
+  "ready",
+  "added",
+  "duplicate_library",
+  "duplicate_batch",
+  "invalid",
+];
+const COLLECTED_LINK_STATUSES: readonly CollectedLinkStatus[] = [
+  "pending_validation",
+  "active",
+  "expired",
+  "invalid",
+  "joined",
+  "already_member",
+  "approval_pending",
+  "failed",
+  "rate_limited",
+];
+const QUEUE_BATCH_OUTCOMES: readonly QueueBatchOutcome[] = [
+  "eligible",
+  "approval_required",
+  "needs_validation",
+  "already_member",
+  "invalid",
+  "expired",
+  "unavailable",
+  "duplicate_batch",
+  "duplicate_queue",
+  "already_queued",
+  "missing",
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -369,6 +639,13 @@ function asOneOf<T extends string>(value: unknown, allowed: readonly T[]): T | n
   return typeof value === "string" && (allowed as readonly string[]).includes(value)
     ? (value as T)
     : null;
+}
+
+function readBoolean(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") {
+    malformed(field);
+  }
+  return value;
 }
 
 function readString(value: unknown, field: string): string {
@@ -484,6 +761,7 @@ function parseQueueInfo(value: unknown): QueueInfo | null {
     pausedAt: readNullableString(value.paused_at, "queue.paused_at"),
     stoppedAt: readNullableString(value.stopped_at, "queue.stopped_at"),
     completedAt: readNullableString(value.completed_at, "queue.completed_at"),
+    accountId: readNullableNumber(value.account_id, "queue.account_id"),
   };
 }
 
@@ -518,6 +796,9 @@ function parseQueueItem(value: unknown): QueueItem {
     createdAt: readString(value.created_at, "items.created_at"),
     updatedAt: readString(value.updated_at, "items.updated_at"),
     processedAt: readNullableString(value.processed_at, "items.processed_at"),
+    collectedLinkId: readNullableNumber(value.collected_link_id, "items.collected_link_id"),
+    batchNumber: readNullableNumber(value.batch_number, "items.batch_number"),
+    batchPosition: readNullableNumber(value.batch_position, "items.batch_position"),
   };
 }
 
@@ -582,6 +863,7 @@ function parseHistoryEvent(value: unknown): HistoryEvent {
     eventType: readString(value.event_type, "events.event_type"),
     queueId: readNullableNumber(value.queue_id, "events.queue_id"),
     queueItemId: readNullableNumber(value.queue_item_id, "events.queue_item_id"),
+    accountId: readNullableNumber(value.account_id, "events.account_id"),
     message: readString(value.message, "events.message"),
     details,
     createdAt: readString(value.created_at, "events.created_at"),
@@ -644,6 +926,327 @@ function parseDashboard(body: unknown): DashboardStats {
     eventsLast7Days: readNumber(body.events_last_7_days, "events_last_7_days"),
     lastActivityAt: readNullableString(body.last_activity_at, "last_activity_at"),
     recentEvents: body.recent_events.map(parseHistoryEvent),
+  };
+}
+
+function parseTelegramCredentialsStatus(body: unknown): TelegramCredentialsStatus {
+  if (!isRecord(body) || typeof body.configured !== "boolean") {
+    throw new Error("The local service returned an unexpected credentials status.");
+  }
+  return { configured: body.configured };
+}
+
+function parseAccountRecord(value: unknown): TelegramAccountRecord {
+  if (!isRecord(value)) {
+    malformed("account");
+  }
+  const accountKind = asOneOf(value.account_kind, ACCOUNT_KINDS);
+  if (accountKind === null) {
+    malformed("account.account_kind");
+  }
+  const connectionStatus = asOneOf(value.connection_status, ACCOUNT_CONNECTION_STATUSES);
+  if (connectionStatus === null) {
+    malformed("account.connection_status");
+  }
+  return {
+    id: readNumber(value.id, "account.id"),
+    accountKind,
+    connectionStatus,
+    connected: readBoolean(value.connected, "account.connected"),
+    readOnly: readBoolean(value.read_only, "account.read_only"),
+    telegramUserId: readNullableNumber(value.telegram_user_id, "account.telegram_user_id"),
+    username: readNullableString(value.username, "account.username"),
+    displayName: readNullableString(value.display_name, "account.display_name"),
+    phoneMasked: readNullableString(value.phone_masked, "account.phone_masked"),
+    connectedAt: readNullableString(value.connected_at, "account.connected_at"),
+    lastVerifiedAt: readNullableString(value.last_verified_at, "account.last_verified_at"),
+    removedAt: readNullableString(value.removed_at, "account.removed_at"),
+  };
+}
+
+function parseAccountsResponse(body: unknown): TelegramAccountsResponse {
+  if (!isRecord(body) || !Array.isArray(body.accounts)) {
+    malformed("accounts");
+  }
+  return { accounts: body.accounts.map(parseAccountRecord) };
+}
+
+function parseAccountEnvelope(body: unknown): TelegramAccountRecord {
+  if (!isRecord(body) || !isRecord(body.account)) {
+    malformed("account");
+  }
+  return parseAccountRecord(body.account);
+}
+
+function parseAccountAuthStart(body: unknown): AccountAuthStartResult {
+  if (
+    !isRecord(body) ||
+    body.status !== "code_sent" ||
+    typeof body.phone_masked !== "string"
+  ) {
+    throw new Error("The local service returned an unexpected Telegram response.");
+  }
+  return {
+    status: "code_sent",
+    phoneMasked: body.phone_masked,
+    codeType: asString(body.code_type),
+    timeoutSeconds: asNumber(body.timeout_seconds),
+    nextCodeType: asString(body.next_code_type),
+    targetAccountId: asNumber(body.target_account_id),
+  };
+}
+
+function parseAccountAuthVerify(body: unknown): AccountAuthVerifyResult {
+  if (
+    !isRecord(body) ||
+    (body.status !== "connected" && body.status !== "password_required")
+  ) {
+    throw new Error("The local service returned an unexpected Telegram response.");
+  }
+  let account: TelegramAccountRecord | null = null;
+  if (body.account !== null && body.account !== undefined) {
+    account = parseAccountRecord(body.account);
+  }
+  return { status: body.status, account };
+}
+
+function parseCollectedLinkReviewEntry(value: unknown): CollectedLinkReviewEntry {
+  if (!isRecord(value)) {
+    malformed("links.entries");
+  }
+  const status = asOneOf(value.status, COLLECTED_LINK_REVIEW_STATUSES);
+  if (status === null) {
+    malformed("links.entries.status");
+  }
+  let linkType: LinkType | null = null;
+  if (value.link_type !== null && value.link_type !== undefined) {
+    linkType = asOneOf(value.link_type, LINK_TYPES);
+    if (linkType === null) {
+      malformed("links.entries.link_type");
+    }
+  }
+  return {
+    index: readNumber(value.index, "links.entries.index"),
+    status,
+    linkId: readNullableNumber(value.link_id, "links.entries.link_id"),
+    linkType,
+    display: readString(value.display, "links.entries.display"),
+    rawDisplay: readString(value.raw_display, "links.entries.raw_display"),
+    publicUsername: readNullableString(value.public_username, "links.entries.public_username"),
+    normalizedUrl: readNullableString(value.normalized_url, "links.entries.normalized_url"),
+    errorCode: readNullableString(value.error_code, "links.entries.error_code"),
+    errorMessage: readNullableString(value.error_message, "links.entries.error_message"),
+  };
+}
+
+function parseCollectedLinkExtractSummary(value: unknown): CollectedLinkExtractSummary {
+  if (!isRecord(value)) {
+    malformed("links.summary");
+  }
+  return {
+    total: readNumber(value.total, "links.summary.total"),
+    ready: readNumber(value.ready, "links.summary.ready"),
+    duplicateLibrary: readNumber(value.duplicate_library, "links.summary.duplicate_library"),
+    duplicateBatch: readNumber(value.duplicate_batch, "links.summary.duplicate_batch"),
+    invalid: readNumber(value.invalid, "links.summary.invalid"),
+  };
+}
+
+function parseCollectedLinkAddSummary(value: unknown): CollectedLinkAddSummary {
+  if (!isRecord(value)) {
+    malformed("links.summary");
+  }
+  return {
+    total: readNumber(value.total, "links.summary.total"),
+    added: readNumber(value.added, "links.summary.added"),
+    duplicateLibrary: readNumber(value.duplicate_library, "links.summary.duplicate_library"),
+    duplicateBatch: readNumber(value.duplicate_batch, "links.summary.duplicate_batch"),
+    invalid: readNumber(value.invalid, "links.summary.invalid"),
+  };
+}
+
+function parseCollectedLinkExtractResult(body: unknown): CollectedLinkExtractResult {
+  if (!isRecord(body) || !Array.isArray(body.entries)) {
+    malformed("links.entries");
+  }
+  return {
+    entries: body.entries.map(parseCollectedLinkReviewEntry),
+    summary: parseCollectedLinkExtractSummary(body.summary),
+  };
+}
+
+function parseCollectedLinkAddResult(body: unknown): CollectedLinkAddResult {
+  if (!isRecord(body) || !Array.isArray(body.entries)) {
+    malformed("links.entries");
+  }
+  return {
+    entries: body.entries.map(parseCollectedLinkReviewEntry),
+    summary: parseCollectedLinkAddSummary(body.summary),
+  };
+}
+
+function parseCollectedLinkRecord(value: unknown): CollectedLinkRecord {
+  if (!isRecord(value)) {
+    malformed("links");
+  }
+  const linkType = asOneOf(value.link_type, LINK_TYPES);
+  if (linkType === null) {
+    malformed("links.link_type");
+  }
+  const accessRequirement = asOneOf(value.access_requirement, ACCESS_REQUIREMENTS);
+  if (accessRequirement === null) {
+    malformed("links.access_requirement");
+  }
+  return {
+    id: readNumber(value.id, "links.id"),
+    accountId: readNumber(value.account_id, "links.account_id"),
+    linkType,
+    display: readString(value.display, "links.display"),
+    publicUsername: readNullableString(value.public_username, "links.public_username"),
+    normalizedUrl: readNullableString(value.normalized_url, "links.normalized_url"),
+    originalUrl: readNullableString(value.original_url, "links.original_url"),
+    communityId: readNullableNumber(value.community_id, "links.community_id"),
+    communityName: readNullableString(value.community_name, "links.community_name"),
+    communityUsername: readNullableString(value.community_username, "links.community_username"),
+    accessRequirement,
+    status: readString(value.status, "links.status"),
+    effectiveStatus: readString(value.effective_status, "links.effective_status"),
+    manualOverrideStatus: readNullableString(
+      value.manual_override_status,
+      "links.manual_override_status"
+    ),
+    manualOverrideNote: readNullableString(value.manual_override_note, "links.manual_override_note"),
+    manualOverrideAt: readNullableString(value.manual_override_at, "links.manual_override_at"),
+    lastValidatedAt: readNullableString(value.last_validated_at, "links.last_validated_at"),
+    validationEvidenceCode: readNullableString(
+      value.validation_evidence_code,
+      "links.validation_evidence_code"
+    ),
+    validationEvidenceMessage: readNullableString(
+      value.validation_evidence_message,
+      "links.validation_evidence_message"
+    ),
+    addedAt: readString(value.added_at, "links.added_at"),
+    updatedAt: readString(value.updated_at, "links.updated_at"),
+    removedAt: readNullableString(value.removed_at, "links.removed_at"),
+  };
+}
+
+function parseCollectedLinkListPage(body: unknown): CollectedLinkListPage {
+  if (!isRecord(body) || !Array.isArray(body.links) || !isRecord(body.counts)) {
+    malformed("links");
+  }
+  const counts: Record<string, number> = {};
+  for (const [key, value] of Object.entries(body.counts)) {
+    counts[key] = readNumber(value, `links.counts.${key}`);
+  }
+  return {
+    links: body.links.map(parseCollectedLinkRecord),
+    total: readNumber(body.total, "links.total"),
+    limit: readNumber(body.limit, "links.limit"),
+    offset: readNumber(body.offset, "links.offset"),
+    counts,
+  };
+}
+
+function parseCollectedLinkEnvelope(body: unknown): CollectedLinkRecord {
+  if (!isRecord(body) || !isRecord(body.link)) {
+    malformed("links.link");
+  }
+  return parseCollectedLinkRecord(body.link);
+}
+
+function parseLinkCopyResolution(body: unknown): LinkCopyResolution {
+  if (!isRecord(body)) {
+    malformed("links.copy");
+  }
+  const linkType = asOneOf(body.link_type, LINK_TYPES);
+  if (linkType === null) {
+    malformed("links.copy.link_type");
+  }
+  return {
+    linkId: readNumber(body.link_id, "links.copy.link_id"),
+    linkType,
+    url: readString(body.url, "links.copy.url"),
+  };
+}
+
+function parseQueueBatchEntry(value: unknown): QueueBatchEntry {
+  if (!isRecord(value)) {
+    malformed("batch.entries");
+  }
+  const outcome = asOneOf(value.outcome, QUEUE_BATCH_OUTCOMES);
+  if (outcome === null) {
+    malformed("batch.entries.outcome");
+  }
+  let linkType: LinkType | null = null;
+  if (value.link_type !== null && value.link_type !== undefined) {
+    linkType = asOneOf(value.link_type, LINK_TYPES);
+    if (linkType === null) {
+      malformed("batch.entries.link_type");
+    }
+  }
+  let accessRequirement: LinkAccessRequirement | null = null;
+  if (value.access_requirement !== null && value.access_requirement !== undefined) {
+    accessRequirement = asOneOf(value.access_requirement, ACCESS_REQUIREMENTS);
+    if (accessRequirement === null) {
+      malformed("batch.entries.access_requirement");
+    }
+  }
+  return {
+    linkId: readNumber(value.link_id, "batch.entries.link_id"),
+    display: readNullableString(value.display, "batch.entries.display"),
+    linkType,
+    status: readNullableString(value.status, "batch.entries.status"),
+    effectiveStatus: readNullableString(value.effective_status, "batch.entries.effective_status"),
+    accessRequirement,
+    outcome,
+    eligible: readBoolean(value.eligible, "batch.entries.eligible"),
+    requiresApproval: readBoolean(value.requires_approval, "batch.entries.requires_approval"),
+    needsValidation: readBoolean(value.needs_validation, "batch.entries.needs_validation"),
+    added: readBoolean(value.added, "batch.entries.added"),
+  };
+}
+
+function parseQueueBatchSummary(value: unknown): QueueBatchSummary {
+  if (!isRecord(value)) {
+    malformed("batch.summary");
+  }
+  return {
+    total: readNumber(value.total, "batch.summary.total"),
+    eligible: readNumber(value.eligible, "batch.summary.eligible"),
+    added: readNumber(value.added, "batch.summary.added"),
+    approvalRequired: readNumber(value.approval_required, "batch.summary.approval_required"),
+    alreadyMember: readNumber(value.already_member, "batch.summary.already_member"),
+    invalid: readNumber(value.invalid, "batch.summary.invalid"),
+    expired: readNumber(value.expired, "batch.summary.expired"),
+    unavailable: readNumber(value.unavailable, "batch.summary.unavailable"),
+    needsValidation: readNumber(value.needs_validation, "batch.summary.needs_validation"),
+    duplicateBatch: readNumber(value.duplicate_batch, "batch.summary.duplicate_batch"),
+    duplicateQueue: readNumber(value.duplicate_queue, "batch.summary.duplicate_queue"),
+    missing: readNumber(value.missing, "batch.summary.missing"),
+    alreadyQueued: readNumber(value.already_queued, "batch.summary.already_queued"),
+  };
+}
+
+function parseQueueBatchPreview(body: unknown): QueueBatchPreview {
+  if (!isRecord(body) || !Array.isArray(body.entries)) {
+    malformed("batch.entries");
+  }
+  return {
+    entries: body.entries.map(parseQueueBatchEntry),
+    summary: parseQueueBatchSummary(body.summary),
+  };
+}
+
+function parseQueueBatchAddResult(body: unknown): QueueBatchAddResult {
+  if (!isRecord(body) || !Array.isArray(body.entries)) {
+    malformed("batch.entries");
+  }
+  return {
+    entries: body.entries.map(parseQueueBatchEntry),
+    summary: parseQueueBatchSummary(body.summary),
+    queue: parseQueueState(body.queue),
   };
 }
 
@@ -1120,6 +1723,741 @@ export class BackendClient {
       parsed.filename = validateExportFilename(parsed.filename);
       return parsed;
     });
+  }
+
+  // ------------------------------------------------------------ V2 credentials
+
+  async getTelegramCredentials(): Promise<BackendResult<TelegramCredentialsStatus>> {
+    return this.guard(async () =>
+      parseTelegramCredentialsStatus(
+        await this.requestJson(
+          "/api/v1/telegram/credentials",
+          { method: "GET" },
+          STATUS_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async saveTelegramCredentials(
+    input: TelegramCredentialsInput
+  ): Promise<BackendResult<TelegramCredentialsStatus>> {
+    if (
+      !Number.isInteger(input.apiId) ||
+      input.apiId < 1 ||
+      input.apiId > 2_147_483_647 ||
+      typeof input.apiHash !== "string" ||
+      input.apiHash.length < 1 ||
+      input.apiHash.length > 256
+    ) {
+      return this.failed(new Error("Invalid Telegram API credentials."));
+    }
+    return this.guard(async () =>
+      parseTelegramCredentialsStatus(
+        await this.requestJson(
+          "/api/v1/telegram/credentials",
+          {
+            method: "PUT",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ api_id: input.apiId, api_hash: input.apiHash }),
+          },
+          STATUS_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async deleteTelegramCredentials(): Promise<BackendResult<TelegramCredentialsStatus>> {
+    return this.guard(async () =>
+      parseTelegramCredentialsStatus(
+        await this.requestJson(
+          "/api/v1/telegram/credentials",
+          { method: "DELETE" },
+          STATUS_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  // ------------------------------------------------------------ V2 accounts
+
+  async listAccounts(): Promise<BackendResult<TelegramAccountsResponse>> {
+    return this.guard(async () =>
+      parseAccountsResponse(
+        await this.requestJson("/api/v1/accounts", { method: "GET" }, STATUS_TIMEOUT_MS)
+      )
+    );
+  }
+
+  async startAccountAuth(
+    input: AccountAuthStartInput
+  ): Promise<BackendResult<AccountAuthStartResult>> {
+    if (typeof input.phone !== "string" || input.phone.length < 1 || input.phone.length > 64) {
+      return this.failed(new Error("Invalid phone number."));
+    }
+    const targetId = input.accountId ?? null;
+    if (
+      targetId !== null &&
+      (!Number.isInteger(targetId) || targetId < 1 || targetId > 2_147_483_647)
+    ) {
+      return this.failed(new Error("Invalid account id."));
+    }
+    return this.guard(async () =>
+      parseAccountAuthStart(
+        await this.requestJson(
+          "/api/v1/accounts/auth/start",
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ phone: input.phone, account_id: targetId }),
+          },
+          DEFAULT_AUTH_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async submitAccountCode(code: string): Promise<BackendResult<AccountAuthVerifyResult>> {
+    if (typeof code !== "string" || code.length < 1 || code.length > 16) {
+      return this.failed(new Error("Invalid login code."));
+    }
+    return this.guard(async () =>
+      parseAccountAuthVerify(
+        await this.requestJson(
+          "/api/v1/accounts/auth/verify-code",
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ code }),
+          },
+          VERIFY_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async submitAccountPassword(password: string): Promise<BackendResult<AccountAuthVerifyResult>> {
+    if (typeof password !== "string" || password.length < 1 || password.length > 256) {
+      return this.failed(new Error("Invalid password."));
+    }
+    return this.guard(async () =>
+      parseAccountAuthVerify(
+        await this.requestJson(
+          "/api/v1/accounts/auth/verify-password",
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ password }),
+          },
+          VERIFY_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async cancelAccountAuth(): Promise<BackendResult<TelegramActionResponse>> {
+    return this.guard(async () =>
+      parseTelegramAction(
+        await this.requestJson(
+          "/api/v1/accounts/auth/cancel",
+          { method: "POST" },
+          STATUS_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async verifyAccount(accountId: number): Promise<BackendResult<TelegramAccountRecord>> {
+    let pathname: string;
+    try {
+      pathname = `${this.accountPath(accountId)}/verify`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseAccountEnvelope(
+        await this.requestJson(pathname, { method: "POST" }, VERIFY_TIMEOUT_MS)
+      )
+    );
+  }
+
+  async disconnectAccount(accountId: number): Promise<BackendResult<TelegramAccountRecord>> {
+    let pathname: string;
+    try {
+      pathname = `${this.accountPath(accountId)}/disconnect`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseAccountEnvelope(
+        await this.requestJson(pathname, { method: "POST" }, LOGOUT_TIMEOUT_MS)
+      )
+    );
+  }
+
+  async removeAccount(accountId: number): Promise<BackendResult<TelegramAccountRecord>> {
+    let pathname: string;
+    try {
+      pathname = this.accountPath(accountId);
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseAccountEnvelope(
+        await this.requestJson(pathname, { method: "DELETE" }, LOGOUT_TIMEOUT_MS)
+      )
+    );
+  }
+
+  // ------------------------------------------------------------ V2 collected links
+
+  async listAccountLinks(
+    accountId: number,
+    query: CollectedLinkListQuery = {}
+  ): Promise<BackendResult<CollectedLinkListPage>> {
+    let base: string;
+    try {
+      base = `${this.accountPath(accountId)}/links`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    const status = query.status ?? "";
+    const accessRequirement = query.accessRequirement ?? "";
+    const search = query.search ?? "";
+    const includeRemoved = query.includeRemoved === true;
+    const limit = query.limit ?? 100;
+    const offset = query.offset ?? 0;
+    if (
+      typeof status !== "string" ||
+      status.length > 32 ||
+      (accessRequirement !== "" &&
+        !(ACCESS_REQUIREMENTS as readonly string[]).includes(accessRequirement)) ||
+      typeof search !== "string" ||
+      search.length > 120 ||
+      typeof includeRemoved !== "boolean" ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 500 ||
+      !Number.isInteger(offset) ||
+      offset < 0
+    ) {
+      return this.failed(new Error("Invalid link query."));
+    }
+    const params = new URLSearchParams({
+      include_removed: String(includeRemoved),
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (status.length > 0) {
+      params.set("status", status);
+    }
+    if (accessRequirement.length > 0) {
+      params.set("access_requirement", accessRequirement);
+    }
+    if (search.length > 0) {
+      params.set("search", search);
+    }
+    return this.guard(async () =>
+      parseCollectedLinkListPage(
+        await this.requestJson(
+          `${base}?${params.toString()}`,
+          { method: "GET" },
+          HISTORY_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async extractAccountLinks(
+    accountId: number,
+    text: string
+  ): Promise<BackendResult<CollectedLinkExtractResult>> {
+    let pathname: string;
+    try {
+      pathname = `${this.accountPath(accountId)}/links/extract`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    if (typeof text !== "string" || text.length < 1 || text.length > 120_000) {
+      return this.failed(new Error("Invalid link text."));
+    }
+    return this.guard(async () =>
+      parseCollectedLinkExtractResult(
+        await this.requestJson(
+          pathname,
+          { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ text }) },
+          QUEUE_WRITE_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async addAccountLinks(
+    accountId: number,
+    text: string
+  ): Promise<BackendResult<CollectedLinkAddResult>> {
+    let pathname: string;
+    try {
+      pathname = `${this.accountPath(accountId)}/links`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    if (typeof text !== "string" || text.length < 1 || text.length > 120_000) {
+      return this.failed(new Error("Invalid link text."));
+    }
+    return this.guard(async () =>
+      parseCollectedLinkAddResult(
+        await this.requestJson(
+          pathname,
+          { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ text }) },
+          QUEUE_WRITE_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async getAccountLink(
+    accountId: number,
+    linkId: number
+  ): Promise<BackendResult<CollectedLinkRecord>> {
+    let pathname: string;
+    try {
+      pathname = this.accountLinkPath(accountId, linkId);
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseCollectedLinkEnvelope(
+        await this.requestJson(pathname, { method: "GET" }, HISTORY_TIMEOUT_MS)
+      )
+    );
+  }
+
+  async validateAccountLink(
+    accountId: number,
+    linkId: number
+  ): Promise<BackendResult<CollectedLinkRecord>> {
+    let pathname: string;
+    try {
+      pathname = this.accountLinkPath(accountId, linkId, "/validate");
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseCollectedLinkEnvelope(
+        await this.requestJson(pathname, { method: "POST" }, VERIFY_TIMEOUT_MS)
+      )
+    );
+  }
+
+  async overrideAccountLink(
+    accountId: number,
+    linkId: number,
+    input: CollectedLinkOverrideInput
+  ): Promise<BackendResult<CollectedLinkRecord>> {
+    let pathname: string;
+    try {
+      pathname = this.accountLinkPath(accountId, linkId, "/override");
+    } catch (error) {
+      return this.failed(error);
+    }
+    const status = input.status ?? null;
+    const note = input.note ?? null;
+    if (
+      (status !== null && !(COLLECTED_LINK_STATUSES as readonly string[]).includes(status)) ||
+      (note !== null && (typeof note !== "string" || note.length > 500))
+    ) {
+      return this.failed(new Error("Invalid link override."));
+    }
+    return this.guard(async () =>
+      parseCollectedLinkEnvelope(
+        await this.requestJson(
+          pathname,
+          {
+            method: "PUT",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ status, note }),
+          },
+          QUEUE_WRITE_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async removeAccountLink(
+    accountId: number,
+    linkId: number
+  ): Promise<BackendResult<CollectedLinkRecord>> {
+    let pathname: string;
+    try {
+      pathname = this.accountLinkPath(accountId, linkId);
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseCollectedLinkEnvelope(
+        await this.requestJson(pathname, { method: "DELETE" }, QUEUE_WRITE_TIMEOUT_MS)
+      )
+    );
+  }
+
+  /**
+   * Resolve a link's plaintext URL. Only Electron main may call this, and it
+   * must write the URL straight to the clipboard without returning or logging it.
+   */
+  async resolveAccountLinkCopy(
+    accountId: number,
+    linkId: number
+  ): Promise<BackendResult<LinkCopyResolution>> {
+    let pathname: string;
+    try {
+      pathname = this.accountLinkPath(accountId, linkId, "/copy");
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseLinkCopyResolution(
+        await this.requestJson(pathname, { method: "POST" }, STATUS_TIMEOUT_MS)
+      )
+    );
+  }
+
+  // ------------------------------------------------------------ V2 account queue
+
+  async getAccountQueue(accountId: number): Promise<BackendResult<QueueState>> {
+    let pathname: string;
+    try {
+      pathname = this.accountQueuePath(accountId);
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseQueueState(
+        await this.requestJson(pathname, { method: "GET" }, QUEUE_READ_TIMEOUT_MS)
+      )
+    );
+  }
+
+  async previewAccountQueueBatch(
+    accountId: number,
+    linkIds: number[]
+  ): Promise<BackendResult<QueueBatchPreview>> {
+    let pathname: string;
+    try {
+      pathname = this.accountQueuePath(accountId, "/batch/preview");
+    } catch (error) {
+      return this.failed(error);
+    }
+    if (!this.validBatchIds(linkIds)) {
+      return this.failed(new Error("Invalid batch selection."));
+    }
+    return this.guard(async () =>
+      parseQueueBatchPreview(
+        await this.requestJson(
+          pathname,
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ link_ids: linkIds }),
+          },
+          QUEUE_WRITE_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async addAccountQueueBatch(
+    accountId: number,
+    linkIds: number[]
+  ): Promise<BackendResult<QueueBatchAddResult>> {
+    let pathname: string;
+    try {
+      pathname = this.accountQueuePath(accountId, "/batch");
+    } catch (error) {
+      return this.failed(error);
+    }
+    if (!this.validBatchIds(linkIds)) {
+      return this.failed(new Error("Invalid batch selection."));
+    }
+    return this.guard(async () =>
+      parseQueueBatchAddResult(
+        await this.requestJson(
+          pathname,
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ link_ids: linkIds }),
+          },
+          QUEUE_WRITE_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async startAccountQueue(
+    accountId: number,
+    confirmed: boolean
+  ): Promise<BackendResult<QueueState>> {
+    let pathname: string;
+    try {
+      pathname = this.accountQueuePath(accountId, "/start");
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseQueueState(
+        await this.requestJson(
+          pathname,
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ confirmed: confirmed === true }),
+          },
+          QUEUE_WRITE_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async pauseAccountQueue(accountId: number): Promise<BackendResult<QueueState>> {
+    return this.accountQueueAction(accountId, "/pause");
+  }
+
+  async resumeAccountQueue(accountId: number): Promise<BackendResult<QueueState>> {
+    return this.accountQueueAction(accountId, "/resume");
+  }
+
+  async stopAccountQueue(accountId: number): Promise<BackendResult<QueueState>> {
+    return this.accountQueueAction(accountId, "/stop");
+  }
+
+  async retryAccountQueueItem(
+    accountId: number,
+    itemId: number
+  ): Promise<BackendResult<QueueState>> {
+    let pathname: string;
+    try {
+      pathname = `${this.accountQueuePath(accountId)}/items/${this.validItemId(itemId)}/retry`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseQueueState(
+        await this.requestJson(pathname, { method: "POST" }, QUEUE_WRITE_TIMEOUT_MS)
+      )
+    );
+  }
+
+  async removeAccountQueueItem(
+    accountId: number,
+    itemId: number
+  ): Promise<BackendResult<QueueState>> {
+    let pathname: string;
+    try {
+      pathname = `${this.accountQueuePath(accountId)}/items/${this.validItemId(itemId)}`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseQueueState(
+        await this.requestJson(pathname, { method: "DELETE" }, QUEUE_WRITE_TIMEOUT_MS)
+      )
+    );
+  }
+
+  async clearAccountCompleted(accountId: number): Promise<BackendResult<ClearCompletedResult>> {
+    let pathname: string;
+    try {
+      pathname = this.accountQueuePath(accountId, "/clear-completed");
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseClearCompletedResult(
+        await this.requestJson(pathname, { method: "POST" }, QUEUE_WRITE_TIMEOUT_MS)
+      )
+    );
+  }
+
+  // ------------------------------------------------------------ V2 account history / dashboard / exports
+
+  async listAccountHistory(
+    accountId: number,
+    query: HistoryQuery = {}
+  ): Promise<BackendResult<HistoryPage>> {
+    let base: string;
+    try {
+      base = `${this.accountPath(accountId)}/history`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    const limit = query.limit ?? 50;
+    const offset = query.offset ?? 0;
+    const search = query.query ?? "";
+    const eventType = query.eventType ?? "";
+    if (
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 200 ||
+      !Number.isInteger(offset) ||
+      offset < 0 ||
+      typeof search !== "string" ||
+      search.length > 120 ||
+      typeof eventType !== "string" ||
+      eventType.length > 64
+    ) {
+      return this.failed(new Error("Invalid history query."));
+    }
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (search.length > 0) {
+      params.set("query", search);
+    }
+    if (eventType.length > 0) {
+      params.set("event_type", eventType);
+    }
+    return this.guard(async () =>
+      parseHistoryPage(
+        await this.requestJson(
+          `${base}?${params.toString()}`,
+          { method: "GET" },
+          HISTORY_TIMEOUT_MS
+        )
+      )
+    );
+  }
+
+  async getAccountDashboard(accountId: number): Promise<BackendResult<DashboardStats>> {
+    let pathname: string;
+    try {
+      pathname = `${this.accountPath(accountId)}/dashboard`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () =>
+      parseDashboard(
+        await this.requestJson(pathname, { method: "GET" }, DASHBOARD_TIMEOUT_MS)
+      )
+    );
+  }
+
+  async exportAccountHistory(
+    accountId: number,
+    input: HistoryExportInput = {}
+  ): Promise<BackendResult<ExportFile>> {
+    let pathname: string;
+    try {
+      pathname = `${this.accountPath(accountId)}/history/export`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    const query = input.query ?? null;
+    const eventType = input.eventType ?? null;
+    if (
+      (query !== null && (typeof query !== "string" || query.length > 120)) ||
+      (eventType !== null && (typeof eventType !== "string" || eventType.length > 64))
+    ) {
+      return this.failed(new Error("Invalid history export filters."));
+    }
+    return this.guard(async () => {
+      const parsed = parseExportFile(
+        await this.requestJson(
+          pathname,
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({
+              confirmed: true,
+              query,
+              event_type: eventType,
+            }),
+          },
+          EXPORT_TIMEOUT_MS
+        )
+      );
+      parsed.filename = validateExportFilename(parsed.filename);
+      return parsed;
+    });
+  }
+
+  async exportAccountQueue(
+    accountId: number,
+    confirmed: boolean
+  ): Promise<BackendResult<ExportFile>> {
+    let pathname: string;
+    try {
+      pathname = `${this.accountPath(accountId)}/queue/export`;
+    } catch (error) {
+      return this.failed(error);
+    }
+    return this.guard(async () => {
+      const parsed = parseExportFile(
+        await this.requestJson(
+          pathname,
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ confirmed: confirmed === true }),
+          },
+          EXPORT_TIMEOUT_MS
+        )
+      );
+      parsed.filename = validateExportFilename(parsed.filename);
+      return parsed;
+    });
+  }
+
+  private accountQueueAction(
+    accountId: number,
+    suffix: string
+  ): Promise<BackendResult<QueueState>> {
+    let pathname: string;
+    try {
+      pathname = this.accountQueuePath(accountId, suffix);
+    } catch (error) {
+      return Promise.resolve(this.failed(error));
+    }
+    return this.guard(async () =>
+      parseQueueState(
+        await this.requestJson(pathname, { method: "POST" }, QUEUE_WRITE_TIMEOUT_MS)
+      )
+    );
+  }
+
+  private accountPath(accountId: number): string {
+    if (!Number.isInteger(accountId) || accountId < 1 || accountId > 2_147_483_647) {
+      throw new Error("Invalid account id.");
+    }
+    return `/api/v1/accounts/${accountId}`;
+  }
+
+  private accountQueuePath(accountId: number, suffix = ""): string {
+    return `${this.accountPath(accountId)}/queue${suffix}`;
+  }
+
+  private accountLinkPath(accountId: number, linkId: number, suffix = ""): string {
+    if (!Number.isInteger(linkId) || linkId < 1 || linkId > 2_147_483_647) {
+      throw new Error("Invalid link id.");
+    }
+    return `${this.accountPath(accountId)}/links/${linkId}${suffix}`;
+  }
+
+  private validItemId(itemId: number): number {
+    if (!Number.isInteger(itemId) || itemId < 1 || itemId > 2_147_483_647) {
+      throw new Error("Invalid queue item id.");
+    }
+    return itemId;
+  }
+
+  private validBatchIds(linkIds: number[]): boolean {
+    if (!Array.isArray(linkIds) || linkIds.length < 1 || linkIds.length > 5000) {
+      return false;
+    }
+    return linkIds.every(
+      (id) => Number.isInteger(id) && id >= 1 && id <= 2_147_483_647
+    );
   }
 
   private queueAction(pathname: string): Promise<BackendResult<QueueState>> {

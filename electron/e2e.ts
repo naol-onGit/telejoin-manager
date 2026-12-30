@@ -59,7 +59,16 @@ async function rendererScenario(): Promise<RendererScenarioResult> {
 
   try {
     const telejoin = (window as unknown as { telejoin?: Record<string, any> }).telejoin;
-    const expectedNamespaces = ["dashboard", "history", "queue", "settings", "system", "telegram"];
+    const expectedNamespaces = [
+      "accounts",
+      "dashboard",
+      "history",
+      "links",
+      "queue",
+      "settings",
+      "system",
+      "telegram",
+    ];
     check(
       "preload exposes only the expected namespaces",
       Boolean(telejoin) &&
@@ -178,6 +187,35 @@ async function rendererScenario(): Promise<RendererScenarioResult> {
     check(
       "queue retry rejects invalid item IDs",
       Boolean(badRetry && !badRetry.ok && badRetry.error.code === "invalid_request")
+    );
+    const accountsList = await telejoin.accounts.list();
+    check(
+      "accounts.list returns isolated account records",
+      Boolean(accountsList && accountsList.ok && Array.isArray(accountsList.data.accounts))
+    );
+    const accountStartUnconfirmed = await telejoin.queue.startAccount(1, false);
+    check(
+      "account queue start without confirmation is rejected",
+      Boolean(
+        accountStartUnconfirmed &&
+          !accountStartUnconfirmed.ok &&
+          accountStartUnconfirmed.error.code === "confirmation_required"
+      )
+    );
+    const badBatch = await telejoin.queue.previewBatch(1, []);
+    check(
+      "batch preview rejects empty selections",
+      Boolean(badBatch && !badBatch.ok && badBatch.error.code === "invalid_request")
+    );
+    const badLinkQuery = await telejoin.links.list(0);
+    check(
+      "link library rejects invalid account IDs",
+      Boolean(badLinkQuery && !badLinkQuery.ok && badLinkQuery.error.code === "invalid_request")
+    );
+    const badCopy = await telejoin.links.copy(1, 0);
+    check(
+      "link copy rejects invalid link IDs",
+      Boolean(badCopy && !badCopy.ok && badCopy.error.code === "invalid_request")
     );
 
     const settingsResult = await telejoin.settings.get();

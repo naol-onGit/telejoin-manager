@@ -102,6 +102,7 @@ $requiredFiles = @(
     'installer\nsis\installer.nsh',
     'scripts\build_release.ps1',
     'scripts\generate_icon.py',
+    'scripts\verify_packaged.py',
     'scripts\verify_repository.ps1'
 )
 
@@ -235,6 +236,7 @@ $mustNotBeIgnored = @(
     'electron-builder.yml',
     'scripts/build_release.ps1',
     'scripts/generate_icon.py',
+    'scripts/verify_packaged.py',
     'installer/icons/app.ico',
     'installer/nsis/installer.nsh'
 )

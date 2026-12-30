@@ -15,7 +15,11 @@ import type {
   AppSettings,
   AppTheme,
   BackendClient,
+  CollectedLinkOverrideInput,
+  CollectedLinkStatus,
   ExportFile,
+  LinkAccessRequirement,
+  LinkCopyOutcome,
   TelegramActionError,
   TelegramResult,
 } from "../backend/backend-client";
@@ -53,6 +57,8 @@ export interface IpcDependencies {
   onRendererReady?: () => void;
   saveCsv: (suggestedFilename: string, content: string) => Promise<TelegramResult<SaveCsvOutcome>>;
   deleteAllLocalData: () => Promise<TelegramResult<DeleteAllLocalDataOutcome>>;
+  /** Writes plaintext copy text to the OS clipboard without logging it. */
+  writeClipboard: (text: string) => void;
 }
 
 export function isTrustedSender(
@@ -247,16 +253,237 @@ function readLinkBatch(value: unknown): string | null {
   return value;
 }
 
-function readQueueItemId(value: unknown): number | null {
+const MAX_ENTITY_ID = 2_147_483_647;
+const MAX_BATCH_LINKS = 5000;
+const ACCESS_REQUIREMENT_VALUES: readonly LinkAccessRequirement[] = [
+  "direct",
+  "approval_required",
+  "unknown",
+];
+const COLLECTED_LINK_STATUS_VALUES: readonly CollectedLinkStatus[] = [
+  "pending_validation",
+  "active",
+  "expired",
+  "invalid",
+  "joined",
+  "already_member",
+  "approval_pending",
+  "failed",
+  "rate_limited",
+];
+
+function readEntityId(value: unknown): number | null {
   if (
     typeof value !== "number" ||
     !Number.isInteger(value) ||
     value < 1 ||
-    value > 2_147_483_647
+    value > MAX_ENTITY_ID
   ) {
     return null;
   }
   return value;
+}
+
+function readQueueItemId(value: unknown): number | null {
+  return readEntityId(value);
+}
+
+export interface ValidatedTelegramCredentials {
+  apiId: number;
+  apiHash: string;
+}
+
+export function validateTelegramCredentialsInput(
+  raw: unknown
+): TelegramResult<ValidatedTelegramCredentials> {
+  if (!isRecord(raw)) {
+    return invalidInput("Enter your Telegram API ID and API hash.");
+  }
+  if (Object.keys(raw).some((key) => !["apiId", "apiHash"].includes(key))) {
+    return invalidInput("The credentials request contains an unknown field.");
+  }
+  const apiId = readEntityId(raw.apiId);
+  const apiHash = raw.apiHash;
+  if (apiId === null) {
+    return invalidInput("Enter a valid numeric Telegram API ID.");
+  }
+  if (
+    typeof apiHash !== "string" ||
+    apiHash.length === 0 ||
+    apiHash.length > 256 ||
+    apiHash.trim().length === 0
+  ) {
+    return invalidInput("Enter a valid Telegram API hash.");
+  }
+  return { ok: true, data: { apiId, apiHash } };
+}
+
+export interface ValidatedAccountAuthStart {
+  phone: string;
+  accountId: number | null;
+}
+
+export function validateAccountAuthStartInput(
+  raw: unknown
+): TelegramResult<ValidatedAccountAuthStart> {
+  if (!isRecord(raw)) {
+    return invalidInput("Enter your phone number.");
+  }
+  if (Object.keys(raw).some((key) => !["phone", "accountId"].includes(key))) {
+    return invalidInput("The sign-in request contains an unknown field.");
+  }
+  const phone = readRequiredString(raw.phone, 64);
+  if (phone === null || phone.trim().length === 0) {
+    return invalidInput("Enter your phone number in international format.");
+  }
+  let accountId: number | null = null;
+  if (raw.accountId !== undefined && raw.accountId !== null) {
+    accountId = readEntityId(raw.accountId);
+    if (accountId === null) {
+      return invalidInput("Choose a valid account to reconnect.");
+    }
+  }
+  return { ok: true, data: { phone, accountId } };
+}
+
+export interface ValidatedLinkQuery {
+  status?: string;
+  accessRequirement?: LinkAccessRequirement;
+  search?: string;
+  includeRemoved: boolean;
+  limit: number;
+  offset: number;
+}
+
+export function validateLinkQuery(raw: unknown): TelegramResult<ValidatedLinkQuery> {
+  const defaults: ValidatedLinkQuery = {
+    includeRemoved: false,
+    limit: 100,
+    offset: 0,
+  };
+  if (raw === undefined || raw === null) {
+    return { ok: true, data: defaults };
+  }
+  if (!isRecord(raw)) {
+    return invalidInput("The link filter request is not valid.");
+  }
+  if (
+    Object.keys(raw).some(
+      (key) =>
+        !["status", "accessRequirement", "search", "includeRemoved", "limit", "offset"].includes(
+          key
+        )
+    )
+  ) {
+    return invalidInput("The link filter request contains an unknown field.");
+  }
+  const result: ValidatedLinkQuery = { ...defaults };
+
+  const status = raw.status;
+  if (status !== undefined && status !== null && status !== "") {
+    if (typeof status !== "string" || status.length > 32) {
+      return invalidInput("Choose a valid link status filter.");
+    }
+    result.status = status;
+  }
+
+  const access = raw.accessRequirement;
+  if (access !== undefined && access !== null && access !== "") {
+    if (
+      typeof access !== "string" ||
+      !(ACCESS_REQUIREMENT_VALUES as readonly string[]).includes(access)
+    ) {
+      return invalidInput("Choose a valid access requirement filter.");
+    }
+    result.accessRequirement = access as LinkAccessRequirement;
+  }
+
+  const search = raw.search;
+  if (search !== undefined && search !== null) {
+    if (typeof search !== "string" || search.length > 120) {
+      return invalidInput("The link search text is not valid.");
+    }
+    if (search.length > 0) {
+      result.search = search;
+    }
+  }
+
+  const includeRemoved = raw.includeRemoved;
+  if (includeRemoved !== undefined && includeRemoved !== null) {
+    if (typeof includeRemoved !== "boolean") {
+      return invalidInput("The include-removed filter must be true or false.");
+    }
+    result.includeRemoved = includeRemoved;
+  }
+
+  const limit = raw.limit;
+  if (limit !== undefined && limit !== null) {
+    if (
+      typeof limit !== "number" ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 500
+    ) {
+      return invalidInput("The link page size is not valid.");
+    }
+    result.limit = limit;
+  }
+
+  const offset = raw.offset;
+  if (offset !== undefined && offset !== null) {
+    if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) {
+      return invalidInput("The link page offset is not valid.");
+    }
+    result.offset = offset;
+  }
+
+  return { ok: true, data: result };
+}
+
+export function validateLinkOverrideInput(
+  raw: unknown
+): TelegramResult<CollectedLinkOverrideInput> {
+  if (!isRecord(raw)) {
+    return invalidInput("The link override request is not valid.");
+  }
+  if (Object.keys(raw).some((key) => !["status", "note"].includes(key))) {
+    return invalidInput("The link override request contains an unknown field.");
+  }
+  let status: CollectedLinkStatus | null = null;
+  if (raw.status !== undefined && raw.status !== null) {
+    if (
+      typeof raw.status !== "string" ||
+      !(COLLECTED_LINK_STATUS_VALUES as readonly string[]).includes(raw.status)
+    ) {
+      return invalidInput("Choose a valid manual link status.");
+    }
+    status = raw.status as CollectedLinkStatus;
+  }
+  let note: string | null = null;
+  if (raw.note !== undefined && raw.note !== null) {
+    if (typeof raw.note !== "string" || raw.note.length > 500) {
+      return invalidInput("Keep the override note under 500 characters.");
+    }
+    note = raw.note;
+  }
+  return { ok: true, data: { status, note } };
+}
+
+export function validateBatchLinkIds(raw: unknown): TelegramResult<number[]> {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_BATCH_LINKS) {
+    return invalidInput(
+      `Choose between 1 and ${MAX_BATCH_LINKS} collected links for the batch.`
+    );
+  }
+  const ids: number[] = [];
+  for (const value of raw) {
+    const id = readEntityId(value);
+    if (id === null) {
+      return invalidInput("The batch selection contains an invalid link.");
+    }
+    ids.push(id);
+  }
+  return { ok: true, data: ids };
 }
 
 function readHistoryQuery(
@@ -450,6 +677,257 @@ export function registerIpcHandlers(deps: IpcDependencies): () => void {
     return withClient((client) => client.logoutTelegram());
   });
 
+  ipcMain.handle(IPC_CHANNELS.telegramGetCredentials, async (event) => {
+    assertTrusted(event);
+    markRendererReady();
+    return withClient((client) => client.getTelegramCredentials());
+  });
+
+  ipcMain.handle(IPC_CHANNELS.telegramSaveCredentials, async (event, raw: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const credentials = validateTelegramCredentialsInput(raw);
+    if (!credentials.ok) {
+      return credentials;
+    }
+    return withClient((client) =>
+      client.saveTelegramCredentials({
+        apiId: credentials.data.apiId,
+        apiHash: credentials.data.apiHash,
+      })
+    );
+  });
+
+  ipcMain.handle(IPC_CHANNELS.telegramDeleteCredentials, async (event) => {
+    assertTrusted(event);
+    markRendererReady();
+    return withClient((client) => client.deleteTelegramCredentials());
+  });
+
+  ipcMain.handle(IPC_CHANNELS.accountsList, async (event) => {
+    assertTrusted(event);
+    markRendererReady();
+    return withClient((client) => client.listAccounts());
+  });
+
+  ipcMain.handle(IPC_CHANNELS.accountsStartAuth, async (event, raw: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const input = validateAccountAuthStartInput(raw);
+    if (!input.ok) {
+      return input;
+    }
+    return withClient((client) =>
+      client.startAccountAuth({ phone: input.data.phone, accountId: input.data.accountId })
+    );
+  });
+
+  ipcMain.handle(IPC_CHANNELS.accountsSubmitCode, async (event, raw: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const code = readRequiredString(raw, 16);
+    if (code === null || code.trim().length === 0) {
+      return invalidInput("Enter the login code Telegram sent you.");
+    }
+    return withClient((client) => client.submitAccountCode(code));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.accountsSubmitPassword, async (event, raw: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const password = readRequiredString(raw, 256);
+    if (password === null) {
+      return invalidInput("Enter your Telegram two-step verification password.");
+    }
+    return withClient((client) => client.submitAccountPassword(password));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.accountsCancelAuth, async (event) => {
+    assertTrusted(event);
+    markRendererReady();
+    return withClient((client) => client.cancelAccountAuth());
+  });
+
+  ipcMain.handle(IPC_CHANNELS.accountsVerify, async (event, rawAccountId: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const accountId = readEntityId(rawAccountId);
+    if (accountId === null) {
+      return invalidInput("Choose a valid account to verify.");
+    }
+    return withClient((client) => client.verifyAccount(accountId));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.accountsDisconnect, async (event, rawAccountId: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const accountId = readEntityId(rawAccountId);
+    if (accountId === null) {
+      return invalidInput("Choose a valid account to disconnect.");
+    }
+    return withClient((client) => client.disconnectAccount(accountId));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.accountsRemove, async (event, rawAccountId: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const accountId = readEntityId(rawAccountId);
+    if (accountId === null) {
+      return invalidInput("Choose a valid account to remove.");
+    }
+    return withClient((client) => client.removeAccount(accountId));
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.linksList,
+    async (event, rawAccountId: unknown, rawQuery: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      const query = validateLinkQuery(rawQuery);
+      if (!query.ok) {
+        return query;
+      }
+      return withClient((client) => client.listAccountLinks(accountId, query.data));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.linksExtract,
+    async (event, rawAccountId: unknown, rawText: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      const text = readLinkBatch(rawText);
+      if (text === null) {
+        return invalidInput("Paste at least one Telegram link (up to 120,000 characters).");
+      }
+      return withClient((client) => client.extractAccountLinks(accountId, text));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.linksAdd,
+    async (event, rawAccountId: unknown, rawText: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      const text = readLinkBatch(rawText);
+      if (text === null) {
+        return invalidInput("Paste at least one Telegram link (up to 120,000 characters).");
+      }
+      return withClient((client) => client.addAccountLinks(accountId, text));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.linksGet,
+    async (event, rawAccountId: unknown, rawLinkId: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      const linkId = readEntityId(rawLinkId);
+      if (accountId === null || linkId === null) {
+        return invalidInput("Choose a valid collected link.");
+      }
+      return withClient((client) => client.getAccountLink(accountId, linkId));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.linksValidate,
+    async (event, rawAccountId: unknown, rawLinkId: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      const linkId = readEntityId(rawLinkId);
+      if (accountId === null || linkId === null) {
+        return invalidInput("Choose a valid collected link to validate.");
+      }
+      return withClient((client) => client.validateAccountLink(accountId, linkId));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.linksOverride,
+    async (event, rawAccountId: unknown, rawLinkId: unknown, rawInput: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      const linkId = readEntityId(rawLinkId);
+      if (accountId === null || linkId === null) {
+        return invalidInput("Choose a valid collected link.");
+      }
+      const input = validateLinkOverrideInput(rawInput);
+      if (!input.ok) {
+        return input;
+      }
+      return withClient((client) =>
+        client.overrideAccountLink(accountId, linkId, input.data)
+      );
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.linksRemove,
+    async (event, rawAccountId: unknown, rawLinkId: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      const linkId = readEntityId(rawLinkId);
+      if (accountId === null || linkId === null) {
+        return invalidInput("Choose a valid collected link to remove.");
+      }
+      return withClient((client) => client.removeAccountLink(accountId, linkId));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.linksCopy,
+    async (event, rawAccountId: unknown, rawLinkId: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      const linkId = readEntityId(rawLinkId);
+      if (accountId === null || linkId === null) {
+        return invalidInput("Choose a valid collected link to copy.");
+      }
+      return withClient<LinkCopyOutcome>(async (client) => {
+        const resolved = await client.resolveAccountLinkCopy(accountId, linkId);
+        if (!resolved.ok) {
+          return resolved;
+        }
+        try {
+          deps.writeClipboard(resolved.data.url);
+        } catch {
+          return failure(
+            "clipboard_unavailable",
+            "The link could not be copied to the clipboard.",
+            "Try copying the link again."
+          );
+        }
+        // Return only metadata; the plaintext URL never leaves the main process.
+        return {
+          ok: true,
+          data: {
+            linkId: resolved.data.linkId,
+            linkType: resolved.data.linkType,
+            copied: true,
+          },
+        };
+      });
+    }
+  );
+
   ipcMain.handle(IPC_CHANNELS.queueGet, async (event) => {
     assertTrusted(event);
     markRendererReady();
@@ -586,10 +1064,208 @@ export function registerIpcHandlers(deps: IpcDependencies): () => void {
     return saveExport((client) => client.exportQueue(true));
   });
 
+  ipcMain.handle(IPC_CHANNELS.queueGetAccount, async (event, rawAccountId: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const accountId = readEntityId(rawAccountId);
+    if (accountId === null) {
+      return invalidInput("Choose a valid account.");
+    }
+    return withClient((client) => client.getAccountQueue(accountId));
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.queuePreviewBatch,
+    async (event, rawAccountId: unknown, rawLinkIds: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      const linkIds = validateBatchLinkIds(rawLinkIds);
+      if (!linkIds.ok) {
+        return linkIds;
+      }
+      return withClient((client) => client.previewAccountQueueBatch(accountId, linkIds.data));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.queueAddBatch,
+    async (event, rawAccountId: unknown, rawLinkIds: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      const linkIds = validateBatchLinkIds(rawLinkIds);
+      if (!linkIds.ok) {
+        return linkIds;
+      }
+      return withClient((client) => client.addAccountQueueBatch(accountId, linkIds.data));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.queueStartAccount,
+    async (event, rawAccountId: unknown, rawConfirmed: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      const confirmation = validateQueueStartConfirmation(rawConfirmed);
+      if (!confirmation.ok) {
+        return confirmation;
+      }
+      return withClient((client) => client.startAccountQueue(accountId, true));
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.queuePauseAccount, async (event, rawAccountId: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const accountId = readEntityId(rawAccountId);
+    if (accountId === null) {
+      return invalidInput("Choose a valid account.");
+    }
+    return withClient((client) => client.pauseAccountQueue(accountId));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.queueResumeAccount, async (event, rawAccountId: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const accountId = readEntityId(rawAccountId);
+    if (accountId === null) {
+      return invalidInput("Choose a valid account.");
+    }
+    return withClient((client) => client.resumeAccountQueue(accountId));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.queueStopAccount, async (event, rawAccountId: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const accountId = readEntityId(rawAccountId);
+    if (accountId === null) {
+      return invalidInput("Choose a valid account.");
+    }
+    return withClient((client) => client.stopAccountQueue(accountId));
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.queueRetryAccountItem,
+    async (event, rawAccountId: unknown, rawItemId: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      const itemId = readQueueItemId(rawItemId);
+      if (accountId === null || itemId === null) {
+        return invalidInput("Choose a valid queue item to retry.");
+      }
+      return withClient((client) => client.retryAccountQueueItem(accountId, itemId));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.queueRemoveAccountItem,
+    async (event, rawAccountId: unknown, rawItemId: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      const itemId = readQueueItemId(rawItemId);
+      if (accountId === null || itemId === null) {
+        return invalidInput("Choose a valid queue item to remove.");
+      }
+      return withClient((client) => client.removeAccountQueueItem(accountId, itemId));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.queueClearAccountCompleted,
+    async (event, rawAccountId: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      return withClient((client) => client.clearAccountCompleted(accountId));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.queueExportAccount,
+    async (event, rawAccountId: unknown, rawConfirmed: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      const confirmation = validateQueueExportConfirmation(rawConfirmed);
+      if (!confirmation.ok) {
+        return confirmation;
+      }
+      return saveExport((client) => client.exportAccountQueue(accountId, true));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.historyListAccount,
+    async (event, rawAccountId: unknown, rawQuery: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      const query = readHistoryQuery(rawQuery);
+      if (query === null) {
+        return invalidInput("The history page request is not valid.");
+      }
+      return withClient((client) => client.listAccountHistory(accountId, query));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.historyExportAccount,
+    async (event, rawAccountId: unknown, rawInput: unknown) => {
+      assertTrusted(event);
+      markRendererReady();
+      const accountId = readEntityId(rawAccountId);
+      if (accountId === null) {
+        return invalidInput("Choose a valid account.");
+      }
+      const input = validateHistoryExportInput(rawInput);
+      if (!input.ok) {
+        return input;
+      }
+      return saveExport((client) =>
+        client.exportAccountHistory(accountId, {
+          query: input.data.query,
+          eventType: input.data.eventType,
+        })
+      );
+    }
+  );
+
   ipcMain.handle(IPC_CHANNELS.dashboardGet, async (event) => {
     assertTrusted(event);
     markRendererReady();
     return withClient((client) => client.getDashboard());
+  });
+
+  ipcMain.handle(IPC_CHANNELS.dashboardGetAccount, async (event, rawAccountId: unknown) => {
+    assertTrusted(event);
+    markRendererReady();
+    const accountId = readEntityId(rawAccountId);
+    if (accountId === null) {
+      return invalidInput("Choose a valid account.");
+    }
+    return withClient((client) => client.getAccountDashboard(accountId));
   });
 
   ipcMain.handle(IPC_CHANNELS.settingsGet, async (event) => {
@@ -638,6 +1314,25 @@ export function registerIpcHandlers(deps: IpcDependencies): () => void {
     ipcMain.removeHandler(IPC_CHANNELS.telegramSubmitPassword);
     ipcMain.removeHandler(IPC_CHANNELS.telegramCancelAuth);
     ipcMain.removeHandler(IPC_CHANNELS.telegramLogout);
+    ipcMain.removeHandler(IPC_CHANNELS.telegramGetCredentials);
+    ipcMain.removeHandler(IPC_CHANNELS.telegramSaveCredentials);
+    ipcMain.removeHandler(IPC_CHANNELS.telegramDeleteCredentials);
+    ipcMain.removeHandler(IPC_CHANNELS.accountsList);
+    ipcMain.removeHandler(IPC_CHANNELS.accountsStartAuth);
+    ipcMain.removeHandler(IPC_CHANNELS.accountsSubmitCode);
+    ipcMain.removeHandler(IPC_CHANNELS.accountsSubmitPassword);
+    ipcMain.removeHandler(IPC_CHANNELS.accountsCancelAuth);
+    ipcMain.removeHandler(IPC_CHANNELS.accountsVerify);
+    ipcMain.removeHandler(IPC_CHANNELS.accountsDisconnect);
+    ipcMain.removeHandler(IPC_CHANNELS.accountsRemove);
+    ipcMain.removeHandler(IPC_CHANNELS.linksList);
+    ipcMain.removeHandler(IPC_CHANNELS.linksExtract);
+    ipcMain.removeHandler(IPC_CHANNELS.linksAdd);
+    ipcMain.removeHandler(IPC_CHANNELS.linksGet);
+    ipcMain.removeHandler(IPC_CHANNELS.linksValidate);
+    ipcMain.removeHandler(IPC_CHANNELS.linksOverride);
+    ipcMain.removeHandler(IPC_CHANNELS.linksRemove);
+    ipcMain.removeHandler(IPC_CHANNELS.linksCopy);
     ipcMain.removeHandler(IPC_CHANNELS.queueGet);
     ipcMain.removeHandler(IPC_CHANNELS.queuePreviewLinks);
     ipcMain.removeHandler(IPC_CHANNELS.queueAddLinks);
@@ -648,10 +1343,24 @@ export function registerIpcHandlers(deps: IpcDependencies): () => void {
     ipcMain.removeHandler(IPC_CHANNELS.queueRetryItem);
     ipcMain.removeHandler(IPC_CHANNELS.queueRemoveItem);
     ipcMain.removeHandler(IPC_CHANNELS.queueClearCompleted);
+    ipcMain.removeHandler(IPC_CHANNELS.queueGetAccount);
+    ipcMain.removeHandler(IPC_CHANNELS.queuePreviewBatch);
+    ipcMain.removeHandler(IPC_CHANNELS.queueAddBatch);
+    ipcMain.removeHandler(IPC_CHANNELS.queueStartAccount);
+    ipcMain.removeHandler(IPC_CHANNELS.queuePauseAccount);
+    ipcMain.removeHandler(IPC_CHANNELS.queueResumeAccount);
+    ipcMain.removeHandler(IPC_CHANNELS.queueStopAccount);
+    ipcMain.removeHandler(IPC_CHANNELS.queueRetryAccountItem);
+    ipcMain.removeHandler(IPC_CHANNELS.queueRemoveAccountItem);
+    ipcMain.removeHandler(IPC_CHANNELS.queueClearAccountCompleted);
+    ipcMain.removeHandler(IPC_CHANNELS.queueExportAccount);
     ipcMain.removeHandler(IPC_CHANNELS.historyList);
     ipcMain.removeHandler(IPC_CHANNELS.queueExport);
     ipcMain.removeHandler(IPC_CHANNELS.historyExport);
+    ipcMain.removeHandler(IPC_CHANNELS.historyListAccount);
+    ipcMain.removeHandler(IPC_CHANNELS.historyExportAccount);
     ipcMain.removeHandler(IPC_CHANNELS.dashboardGet);
+    ipcMain.removeHandler(IPC_CHANNELS.dashboardGetAccount);
     ipcMain.removeHandler(IPC_CHANNELS.settingsGet);
     ipcMain.removeHandler(IPC_CHANNELS.settingsUpdate);
     ipcMain.removeHandler(IPC_CHANNELS.settingsDeleteAll);

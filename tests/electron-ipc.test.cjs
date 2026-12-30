@@ -10,12 +10,17 @@ const {
   isAllowedRendererUrl,
 } = require("../dist-electron/ipc/url-policy.js");
 const {
+  validateAccountAuthStartInput,
+  validateBatchLinkIds,
   validateDeleteAllLocalDataConfirmation,
   validateHistoryExportInput,
   validateHistoryQuery,
+  validateLinkOverrideInput,
+  validateLinkQuery,
   validateQueueExportConfirmation,
   validateQueueStartConfirmation,
   validateSettingsUpdate,
+  validateTelegramCredentialsInput,
 } = require("../dist-electron/ipc/register-ipc.js");
 
 const FILE_URL = pathToFileURL(
@@ -193,6 +198,173 @@ describe("validateHistoryQuery", () => {
     ]) {
       const result = validateHistoryQuery(value);
       assert.equal(result.ok, false, JSON.stringify(value));
+      assert.equal(result.error.code, "invalid_request");
+    }
+  });
+});
+
+describe("validateTelegramCredentialsInput", () => {
+  it("accepts api id and api hash with no extra fields", () => {
+    assert.deepEqual(validateTelegramCredentialsInput({ apiId: 12345, apiHash: "abc" }), {
+      ok: true,
+      data: { apiId: 12345, apiHash: "abc" },
+    });
+  });
+
+  it("rejects invalid ids, hashes, and unknown fields", () => {
+    for (const value of [
+      undefined,
+      null,
+      [],
+      { apiId: 0, apiHash: "abc" },
+      { apiId: 2_147_483_648, apiHash: "abc" },
+      { apiId: 1.5, apiHash: "abc" },
+      { apiId: 10, apiHash: "" },
+      { apiId: 10, apiHash: "   " },
+      { apiId: 10, apiHash: "x".repeat(257) },
+      { apiId: 10, apiHash: "abc", extra: true },
+    ]) {
+      const result = validateTelegramCredentialsInput(value);
+      assert.equal(result.ok, false, JSON.stringify(value));
+      assert.equal(result.error.code, "invalid_request");
+    }
+  });
+});
+
+describe("validateAccountAuthStartInput", () => {
+  it("accepts new and reconnect sign-in inputs", () => {
+    assert.deepEqual(validateAccountAuthStartInput({ phone: "+14155550123" }), {
+      ok: true,
+      data: { phone: "+14155550123", accountId: null },
+    });
+    assert.deepEqual(
+      validateAccountAuthStartInput({ phone: "+14155550123", accountId: 4 }),
+      { ok: true, data: { phone: "+14155550123", accountId: 4 } }
+    );
+  });
+
+  it("rejects missing phones, invalid account ids, and unknown fields", () => {
+    for (const value of [
+      undefined,
+      null,
+      {},
+      { phone: "" },
+      { phone: "   " },
+      { phone: "x".repeat(65) },
+      { phone: "+14155550123", accountId: 0 },
+      { phone: "+14155550123", accountId: 1.5 },
+      { phone: "+14155550123", extra: true },
+    ]) {
+      const result = validateAccountAuthStartInput(value);
+      assert.equal(result.ok, false, JSON.stringify(value));
+      assert.equal(result.error.code, "invalid_request");
+    }
+  });
+});
+
+describe("validateLinkQuery", () => {
+  it("defaults filters and accepts all supported fields", () => {
+    assert.deepEqual(validateLinkQuery(undefined), {
+      ok: true,
+      data: { includeRemoved: false, limit: 100, offset: 0 },
+    });
+    assert.deepEqual(
+      validateLinkQuery({
+        status: "pending_validation",
+        accessRequirement: "approval_required",
+        search: "alpha",
+        includeRemoved: true,
+        limit: 50,
+        offset: 10,
+      }),
+      {
+        ok: true,
+        data: {
+          status: "pending_validation",
+          accessRequirement: "approval_required",
+          search: "alpha",
+          includeRemoved: true,
+          limit: 50,
+          offset: 10,
+        },
+      }
+    );
+  });
+
+  it("rejects invalid filters, paging, and unknown fields", () => {
+    for (const value of [
+      [],
+      { status: 1 },
+      { accessRequirement: "maybe" },
+      { search: "x".repeat(121) },
+      { includeRemoved: "true" },
+      { limit: 0 },
+      { limit: 501 },
+      { limit: 1.5 },
+      { offset: -1 },
+      { extra: true },
+    ]) {
+      const result = validateLinkQuery(value);
+      assert.equal(result.ok, false, JSON.stringify(value));
+      assert.equal(result.error.code, "invalid_request");
+    }
+  });
+});
+
+describe("validateLinkOverrideInput", () => {
+  it("accepts allowed statuses, clear, and notes up to 500 chars", () => {
+    assert.deepEqual(validateLinkOverrideInput({ status: "joined", note: "manual" }), {
+      ok: true,
+      data: { status: "joined", note: "manual" },
+    });
+    assert.deepEqual(validateLinkOverrideInput({ status: null, note: null }), {
+      ok: true,
+      data: { status: null, note: null },
+    });
+    assert.deepEqual(validateLinkOverrideInput({}), {
+      ok: true,
+      data: { status: null, note: null },
+    });
+  });
+
+  it("rejects invalid statuses, long notes, and unknown fields", () => {
+    for (const value of [
+      undefined,
+      [],
+      { status: "removed" },
+      { status: 1 },
+      { status: "active", note: "x".repeat(501) },
+      { status: "active", note: 3 },
+      { status: "active", extra: true },
+    ]) {
+      const result = validateLinkOverrideInput(value);
+      assert.equal(result.ok, false, JSON.stringify(value));
+      assert.equal(result.error.code, "invalid_request");
+    }
+  });
+});
+
+describe("validateBatchLinkIds", () => {
+  it("accepts integer link ids and preserves duplicates for backend reporting", () => {
+    assert.deepEqual(validateBatchLinkIds([11, 12, 11]), {
+      ok: true,
+      data: [11, 12, 11],
+    });
+  });
+
+  it("rejects empty, oversized, and non-integer selections", () => {
+    for (const value of [
+      undefined,
+      "11",
+      [],
+      [0],
+      [-1],
+      [1.5],
+      ["11"],
+      Array.from({ length: 5001 }, (_, index) => index + 1),
+    ]) {
+      const result = validateBatchLinkIds(value);
+      assert.equal(result.ok, false, typeof value === "object" ? `len=${value?.length}` : String(value));
       assert.equal(result.error.code, "invalid_request");
     }
   });

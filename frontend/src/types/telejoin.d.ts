@@ -80,6 +80,222 @@ export interface TelegramActionResponse {
   status: string;
 }
 
+export interface TelegramCredentialsStatus {
+  configured: boolean;
+}
+
+export interface TelegramCredentialsInput {
+  apiId: number;
+  apiHash: string;
+}
+
+export type AccountKind = "telegram" | "legacy_v1";
+export type AccountConnectionStatus = "connected" | "disconnected" | "attention" | "removed";
+
+export interface TelegramAccountRecord {
+  id: number;
+  accountKind: AccountKind;
+  connectionStatus: AccountConnectionStatus;
+  connected: boolean;
+  readOnly: boolean;
+  telegramUserId: number | null;
+  username: string | null;
+  displayName: string | null;
+  phoneMasked: string | null;
+  connectedAt: string | null;
+  lastVerifiedAt: string | null;
+  removedAt: string | null;
+}
+
+export interface AccountAuthStartInput {
+  phone: string;
+  accountId?: number | null;
+}
+
+export interface AccountAuthStartResult {
+  status: "code_sent";
+  phoneMasked: string;
+  codeType: string | null;
+  timeoutSeconds: number | null;
+  nextCodeType: string | null;
+  targetAccountId: number | null;
+}
+
+export interface AccountAuthVerifyResult {
+  status: "connected" | "password_required";
+  account: TelegramAccountRecord | null;
+}
+
+export interface TelegramAccountsResponse {
+  accounts: TelegramAccountRecord[];
+}
+
+export type CollectedLinkStatus =
+  | "pending_validation"
+  | "active"
+  | "expired"
+  | "invalid"
+  | "joined"
+  | "already_member"
+  | "approval_pending"
+  | "failed"
+  | "rate_limited";
+
+export type LinkAccessRequirement = "direct" | "approval_required" | "unknown";
+
+export interface CollectedLinkRecord {
+  id: number;
+  accountId: number;
+  linkType: LinkType;
+  display: string;
+  publicUsername: string | null;
+  normalizedUrl: string | null;
+  originalUrl: string | null;
+  communityId: number | null;
+  communityName: string | null;
+  communityUsername: string | null;
+  accessRequirement: LinkAccessRequirement;
+  status: string;
+  effectiveStatus: string;
+  manualOverrideStatus: string | null;
+  manualOverrideNote: string | null;
+  manualOverrideAt: string | null;
+  lastValidatedAt: string | null;
+  validationEvidenceCode: string | null;
+  validationEvidenceMessage: string | null;
+  addedAt: string;
+  updatedAt: string;
+  removedAt: string | null;
+}
+
+export type CollectedLinkReviewStatus =
+  | "ready"
+  | "added"
+  | "duplicate_library"
+  | "duplicate_batch"
+  | "invalid";
+
+export interface CollectedLinkReviewEntry {
+  index: number;
+  status: CollectedLinkReviewStatus;
+  linkId: number | null;
+  linkType: LinkType | null;
+  display: string;
+  rawDisplay: string;
+  publicUsername: string | null;
+  normalizedUrl: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export interface CollectedLinkExtractSummary {
+  total: number;
+  ready: number;
+  duplicateLibrary: number;
+  duplicateBatch: number;
+  invalid: number;
+}
+
+export interface CollectedLinkAddSummary {
+  total: number;
+  added: number;
+  duplicateLibrary: number;
+  duplicateBatch: number;
+  invalid: number;
+}
+
+export interface CollectedLinkExtractResult {
+  entries: CollectedLinkReviewEntry[];
+  summary: CollectedLinkExtractSummary;
+}
+
+export interface CollectedLinkAddResult {
+  entries: CollectedLinkReviewEntry[];
+  summary: CollectedLinkAddSummary;
+}
+
+export interface CollectedLinkListQuery {
+  status?: string | null;
+  accessRequirement?: LinkAccessRequirement | null;
+  search?: string | null;
+  includeRemoved?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CollectedLinkListPage {
+  links: CollectedLinkRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+  counts: Record<string, number>;
+}
+
+export interface CollectedLinkOverrideInput {
+  status: CollectedLinkStatus | null;
+  note?: string | null;
+}
+
+export interface LinkCopyOutcome {
+  linkId: number;
+  linkType: LinkType;
+  copied: boolean;
+}
+
+export type QueueBatchOutcome =
+  | "eligible"
+  | "approval_required"
+  | "needs_validation"
+  | "already_member"
+  | "invalid"
+  | "expired"
+  | "unavailable"
+  | "duplicate_batch"
+  | "duplicate_queue"
+  | "already_queued"
+  | "missing";
+
+export interface QueueBatchEntry {
+  linkId: number;
+  display: string | null;
+  linkType: LinkType | null;
+  status: string | null;
+  effectiveStatus: string | null;
+  accessRequirement: LinkAccessRequirement | null;
+  outcome: QueueBatchOutcome;
+  eligible: boolean;
+  requiresApproval: boolean;
+  needsValidation: boolean;
+  added: boolean;
+}
+
+export interface QueueBatchSummary {
+  total: number;
+  eligible: number;
+  added: number;
+  approvalRequired: number;
+  alreadyMember: number;
+  invalid: number;
+  expired: number;
+  unavailable: number;
+  needsValidation: number;
+  duplicateBatch: number;
+  duplicateQueue: number;
+  missing: number;
+  alreadyQueued: number;
+}
+
+export interface QueueBatchPreview {
+  entries: QueueBatchEntry[];
+  summary: QueueBatchSummary;
+}
+
+export interface QueueBatchAddResult {
+  entries: QueueBatchEntry[];
+  summary: QueueBatchSummary;
+  queue: QueueState;
+}
+
 export interface TelegramActionError {
   code: string;
   message: string;
@@ -160,6 +376,7 @@ export interface QueueInfo {
   pausedAt: string | null;
   stoppedAt: string | null;
   completedAt: string | null;
+  accountId: number | null;
 }
 
 export interface QueueItem {
@@ -181,6 +398,9 @@ export interface QueueItem {
   createdAt: string;
   updatedAt: string;
   processedAt: string | null;
+  collectedLinkId: number | null;
+  batchNumber: number | null;
+  batchPosition: number | null;
 }
 
 export type QueueCounts = Record<QueueItemStatus, number>;
@@ -208,6 +428,7 @@ export interface HistoryEvent {
   eventType: string;
   queueId: number | null;
   queueItemId: number | null;
+  accountId: number | null;
   message: string;
   details: Record<string, unknown> | null;
   createdAt: string;
@@ -288,6 +509,46 @@ export interface TeleJoinTelegramApi {
   submitPassword(password: string): Promise<TelegramResult<TelegramAuthVerifyResult>>;
   cancelAuth(): Promise<TelegramResult<TelegramActionResponse>>;
   logout(): Promise<TelegramResult<TelegramActionResponse>>;
+  getCredentials(): Promise<BackendResult<TelegramCredentialsStatus>>;
+  saveCredentials(
+    input: TelegramCredentialsInput
+  ): Promise<BackendResult<TelegramCredentialsStatus>>;
+  deleteCredentials(): Promise<BackendResult<TelegramCredentialsStatus>>;
+}
+
+export interface TeleJoinAccountsApi {
+  list(): Promise<BackendResult<TelegramAccountsResponse>>;
+  startAuth(input: AccountAuthStartInput): Promise<BackendResult<AccountAuthStartResult>>;
+  submitCode(code: string): Promise<BackendResult<AccountAuthVerifyResult>>;
+  submitPassword(password: string): Promise<BackendResult<AccountAuthVerifyResult>>;
+  cancelAuth(): Promise<BackendResult<TelegramActionResponse>>;
+  verify(accountId: number): Promise<BackendResult<TelegramAccountRecord>>;
+  disconnect(accountId: number): Promise<BackendResult<TelegramAccountRecord>>;
+  remove(accountId: number): Promise<BackendResult<TelegramAccountRecord>>;
+}
+
+export interface TeleJoinLinksApi {
+  list(
+    accountId: number,
+    query?: CollectedLinkListQuery
+  ): Promise<BackendResult<CollectedLinkListPage>>;
+  extract(
+    accountId: number,
+    text: string
+  ): Promise<BackendResult<CollectedLinkExtractResult>>;
+  add(accountId: number, text: string): Promise<BackendResult<CollectedLinkAddResult>>;
+  get(accountId: number, linkId: number): Promise<BackendResult<CollectedLinkRecord>>;
+  validate(accountId: number, linkId: number): Promise<BackendResult<CollectedLinkRecord>>;
+  override(
+    accountId: number,
+    linkId: number,
+    input: CollectedLinkOverrideInput
+  ): Promise<BackendResult<CollectedLinkRecord>>;
+  remove(accountId: number, linkId: number): Promise<BackendResult<CollectedLinkRecord>>;
+  copy(
+    accountId: number,
+    linkId: number
+  ): Promise<BackendResult<LinkCopyOutcome>>;
 }
 
 export interface TeleJoinQueueApi {
@@ -302,15 +563,44 @@ export interface TeleJoinQueueApi {
   removeItem(itemId: number): Promise<BackendResult<QueueState>>;
   clearCompleted(): Promise<BackendResult<ClearCompletedResult>>;
   exportCsv(confirmed: boolean): Promise<BackendResult<SavedExport>>;
+  getAccount(accountId: number): Promise<BackendResult<QueueState>>;
+  previewBatch(
+    accountId: number,
+    linkIds: number[]
+  ): Promise<BackendResult<QueueBatchPreview>>;
+  addBatch(
+    accountId: number,
+    linkIds: number[]
+  ): Promise<BackendResult<QueueBatchAddResult>>;
+  startAccount(accountId: number, confirmed: boolean): Promise<BackendResult<QueueState>>;
+  pauseAccount(accountId: number): Promise<BackendResult<QueueState>>;
+  resumeAccount(accountId: number): Promise<BackendResult<QueueState>>;
+  stopAccount(accountId: number): Promise<BackendResult<QueueState>>;
+  retryAccountItem(accountId: number, itemId: number): Promise<BackendResult<QueueState>>;
+  removeAccountItem(accountId: number, itemId: number): Promise<BackendResult<QueueState>>;
+  clearAccountCompleted(accountId: number): Promise<BackendResult<ClearCompletedResult>>;
+  exportAccountCsv(
+    accountId: number,
+    confirmed: boolean
+  ): Promise<BackendResult<SavedExport>>;
 }
 
 export interface TeleJoinHistoryApi {
   list(query?: HistoryQuery): Promise<BackendResult<HistoryPage>>;
   exportCsv(input: HistoryExportInput): Promise<BackendResult<SavedExport>>;
+  listAccount(
+    accountId: number,
+    query?: HistoryQuery
+  ): Promise<BackendResult<HistoryPage>>;
+  exportAccountCsv(
+    accountId: number,
+    input: HistoryExportInput
+  ): Promise<BackendResult<SavedExport>>;
 }
 
 export interface TeleJoinDashboardApi {
   get(): Promise<BackendResult<DashboardStats>>;
+  getAccount(accountId: number): Promise<BackendResult<DashboardStats>>;
 }
 
 export interface TeleJoinSettingsApi {
@@ -322,6 +612,8 @@ export interface TeleJoinSettingsApi {
 export interface TeleJoinApi {
   system: TeleJoinSystemApi;
   telegram: TeleJoinTelegramApi;
+  accounts: TeleJoinAccountsApi;
+  links: TeleJoinLinksApi;
   queue: TeleJoinQueueApi;
   history: TeleJoinHistoryApi;
   dashboard: TeleJoinDashboardApi;

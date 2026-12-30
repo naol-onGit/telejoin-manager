@@ -20,11 +20,11 @@ import {
   UserRound,
 } from "lucide-react";
 
-import AddLinksScreen from "./AddLinksScreen";
+import AccountsScreen from "./AccountsScreen";
 import HistoryScreen from "./HistoryScreen";
+import LinksScreen from "./LinksScreen";
 import QueueScreen from "./QueueScreen";
 import SettingsScreen from "./SettingsScreen";
-import TelegramScreen from "./TelegramScreen";
 import { historyEventLabel } from "./ui";
 import type {
   AppSettings,
@@ -33,10 +33,76 @@ import type {
   DashboardStats,
   QueueState,
   QueueStatus,
+  TelegramAccountRecord,
   TelegramAccountStatus,
 } from "./types/telejoin";
 
-type AppView = "dashboard" | "telegram" | "add" | "queue" | "history" | "settings";
+type AppView = "dashboard" | "telegram" | "links" | "queue" | "history" | "settings";
+
+const SELECTED_ACCOUNT_STORAGE_KEY = "telejoin.selectedAccountId";
+
+function readStoredAccountId(): number | null {
+  try {
+    const raw = window.localStorage.getItem(SELECTED_ACCOUNT_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = Number(raw);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeAccountId(accountId: number | null): void {
+  try {
+    if (accountId === null) {
+      window.localStorage.removeItem(SELECTED_ACCOUNT_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(SELECTED_ACCOUNT_STORAGE_KEY, String(accountId));
+    }
+  } catch {
+    // A locked-down browser profile may reject storage; selection still works in memory.
+  }
+}
+
+function chooseAccountId(
+  accounts: TelegramAccountRecord[],
+  preferred?: number | null
+): number | null {
+  const candidate =
+    preferred !== undefined ? preferred : readStoredAccountId();
+  if (candidate !== null && accounts.some((account) => account.id === candidate)) {
+    return candidate;
+  }
+  const connectedReal = accounts.find(
+    (account) => account.accountKind === "telegram" && account.connected
+  );
+  if (connectedReal) {
+    return connectedReal.id;
+  }
+  const anyReal = accounts.find((account) => account.accountKind === "telegram");
+  if (anyReal) {
+    return anyReal.id;
+  }
+  return accounts[0]?.id ?? null;
+}
+
+function accountDisplayLabel(account: TelegramAccountRecord): string {
+  if (account.accountKind === "legacy_v1") {
+    return "Legacy V1 data (read-only)";
+  }
+  if (account.displayName) {
+    return account.displayName;
+  }
+  if (account.username) {
+    return `@${account.username}`;
+  }
+  if (account.phoneMasked) {
+    return account.phoneMasked;
+  }
+  return `Account ${account.id}`;
+}
 
 const QUEUE_STATUS_LABELS: Record<QueueStatus, string> = {
   idle: "Idle",
@@ -216,10 +282,16 @@ function Sidebar({
   version,
   activeView,
   onNavigate,
+  accounts,
+  selectedAccountId,
+  onSelectAccount,
 }: {
   version: string;
   activeView: AppView;
   onNavigate: (view: AppView) => void;
+  accounts: TelegramAccountRecord[];
+  selectedAccountId: number | null;
+  onSelectAccount: (accountId: number) => void;
 }) {
   const navigation: Array<{
     label: string;
@@ -227,17 +299,57 @@ function Sidebar({
     view: AppView;
   }> = [
     { label: "Dashboard", icon: ListChecks, view: "dashboard" },
-    { label: "Telegram account", icon: Send, view: "telegram" },
-    { label: "Add links", icon: Link2, view: "add" },
+    { label: "Telegram accounts", icon: UserRound, view: "telegram" },
+    { label: "Link library", icon: Link2, view: "links" },
     { label: "Queue", icon: ListOrdered, view: "queue" },
     { label: "History", icon: Clock, view: "history" },
     { label: "Settings", icon: Settings, view: "settings" },
   ];
 
+  const activeAccount =
+    accounts.find((account) => account.id === selectedAccountId) ?? null;
+
   return (
     <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-800/80 bg-slate-950/80 p-5 md:flex">
       <BrandMark compact />
-      <nav className="mt-8 flex-1 space-y-1" aria-label="Main navigation">
+      <div className="mt-6">
+        <label
+          htmlFor="sidebar-account-switcher"
+          className="mb-1.5 block text-[10px] font-medium uppercase tracking-wide text-slate-500"
+        >
+          Active account
+        </label>
+        <select
+          id="sidebar-account-switcher"
+          value={selectedAccountId ?? ""}
+          onChange={(event) => {
+            const next = Number(event.target.value);
+            if (Number.isSafeInteger(next) && next > 0) {
+              onSelectAccount(next);
+            }
+          }}
+          disabled={accounts.length === 0}
+          className="w-full rounded-lg border border-slate-700 bg-slate-900/80 px-2.5 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/30 disabled:opacity-60"
+        >
+          {accounts.length === 0 && <option value="">No accounts yet</option>}
+          {accounts.map((account) => (
+            <option key={account.id} value={account.id}>
+              {accountDisplayLabel(account)}
+              {account.accountKind === "telegram" && !account.connected ? " · disconnected" : ""}
+            </option>
+          ))}
+        </select>
+        {activeAccount && (
+          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+            {activeAccount.accountKind === "legacy_v1"
+              ? "Read-only V1 data. Add a Telegram account to make changes."
+              : activeAccount.connected
+                ? "Connected · data below is scoped to this account."
+                : "Disconnected · data below is scoped to this account."}
+          </p>
+        )}
+      </div>
+      <nav className="mt-6 flex-1 space-y-1" aria-label="Main navigation">
         {navigation.map((item) => {
           const Icon = item.icon;
           const active = item.view === activeView;
@@ -321,6 +433,11 @@ function Dashboard({
   onNavigate,
   onRefreshTelegram,
   onRefreshDashboard,
+  onRefreshAccounts,
+  accounts,
+  selectedAccount,
+  readOnly,
+  onSelectAccount,
 }: {
   state: AppStatePayload;
   telegramStatus: TelegramAccountStatus | null;
@@ -337,11 +454,20 @@ function Dashboard({
   onNavigate: (view: AppView) => void;
   onRefreshTelegram: () => Promise<void>;
   onRefreshDashboard: () => Promise<void>;
+  onRefreshAccounts: () => Promise<void>;
+  accounts: TelegramAccountRecord[];
+  selectedAccount: TelegramAccountRecord | null;
+  readOnly: boolean;
+  onSelectAccount: (accountId: number) => void;
 }) {
   const backend = state.backend;
-  const connected = telegramStatus?.connected === true;
+  const connected = selectedAccount
+    ? selectedAccount.connected
+    : telegramStatus?.connected === true;
   const account = telegramStatus?.account ?? null;
-  const displayName = account?.displayName ?? "Telegram account";
+  const displayName = selectedAccount
+    ? accountDisplayLabel(selectedAccount)
+    : account?.displayName ?? "Telegram account";
   const queueInfo = queueState?.queue ?? null;
   const queueCounts = queueState?.counts;
   const steps = [
@@ -375,7 +501,14 @@ function Dashboard({
 
   return (
     <div className="flex min-h-0 flex-1">
-      <Sidebar version={state.appVersion} activeView="dashboard" onNavigate={onNavigate} />
+      <Sidebar
+        version={state.appVersion}
+        activeView="dashboard"
+        onNavigate={onNavigate}
+        accounts={accounts}
+        selectedAccountId={selectedAccount?.id ?? null}
+        onSelectAccount={onSelectAccount}
+      />
       <main className="min-w-0 flex-1 overflow-y-auto">
         <header className="flex items-center justify-between gap-4 border-b border-slate-800/80 px-6 py-4 sm:px-8">
           <div>
@@ -411,6 +544,34 @@ function Dashboard({
               </p>
             </div>
           </section>
+
+          {readOnly && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-sm text-amber-100">
+              <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                You are viewing the read-only Legacy V1 data account. Its links, queue, history, and
+                analytics can be reviewed or exported, but changes are disabled. Add a Telegram
+                account to manage new links and queue activity.
+              </span>
+            </div>
+          )}
+
+          {!selectedAccount && accounts.length === 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5 text-sm text-sky-100">
+              <span>
+                No Telegram account is configured yet. Save your app-level API credentials, then add
+                an account to start using isolated link libraries, queues, and history.
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate("telegram")}
+                className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+              >
+                <UserRound className="h-3.5 w-3.5" aria-hidden="true" />
+                Set up accounts
+              </button>
+            </div>
+          )}
 
           {actionError && (
             <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200">
@@ -615,7 +776,19 @@ function Dashboard({
                 </div>
                 <div>
                   <h3 className="text-sm font-semibold text-white">Telegram account</h3>
-                  {connected ? (
+                  {selectedAccount && selectedAccount.accountKind === "telegram" ? (
+                    <p className="mt-0.5 text-sm text-slate-400">
+                      <span className="font-medium text-slate-200">{displayName}</span>
+                      {selectedAccount.username ? ` · @${selectedAccount.username}` : ""}
+                      {selectedAccount.phoneMasked ? ` · ${selectedAccount.phoneMasked}` : ""}
+                      {" · "}
+                      {selectedAccount.connectionStatus === "connected"
+                        ? "Connected"
+                        : selectedAccount.connectionStatus === "attention"
+                          ? "Needs attention"
+                          : "Disconnected"}
+                    </p>
+                  ) : connected ? (
                     <p className="mt-0.5 text-sm text-slate-400">
                       <span className="font-medium text-slate-200">{displayName}</span>
                       {account?.username ? ` · @${account.username}` : ""}
@@ -624,7 +797,8 @@ function Dashboard({
                   ) : (
                     <p className="mt-0.5 max-w-xl text-sm text-slate-400">
                       Sign in with your own Telegram account using a login code and two-step password
-                      if enabled. Your session is stored encrypted on this computer.
+                      if enabled. Your session is stored encrypted on this computer. Multiple
+                      accounts can be added and switched from the sidebar.
                     </p>
                   )}
                   {telegramError && (
@@ -636,7 +810,16 @@ function Dashboard({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {connected && (
+                {selectedAccount && selectedAccount.accountKind === "telegram" ? (
+                  <button
+                    type="button"
+                    onClick={() => void onRefreshAccounts()}
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800/70 px-3.5 py-2 text-sm font-medium text-slate-100 transition hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  >
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    Refresh
+                  </button>
+                ) : connected ? (
                   <button
                     type="button"
                     onClick={() => void onRefreshTelegram()}
@@ -645,7 +828,7 @@ function Dashboard({
                     <RefreshCw className="h-4 w-4" aria-hidden="true" />
                     Refresh
                   </button>
-                )}
+                ) : null}
                 <button
                   type="button"
                   onClick={() => onNavigate("telegram")}
@@ -681,8 +864,8 @@ function Dashboard({
                     </p>
                   ) : (
                     <p className="mt-0.5 max-w-xl text-sm text-slate-400">
-                      No links yet. Paste up to 50 Telegram links at a time to validate them, catch
-                      duplicates, and build your queue.
+                      No queue items yet. Add Telegram links to this account&apos;s library, review
+                      them, and preview a batch before adding them to the queue.
                     </p>
                   )}
                   {queueError && (
@@ -704,11 +887,11 @@ function Dashboard({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onNavigate("add")}
+                  onClick={() => onNavigate("links")}
                   className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-3.5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"
                 >
                   <Link2 className="h-4 w-4" aria-hidden="true" />
-                  Add links
+                  Open link library
                 </button>
               </div>
             </div>
@@ -812,6 +995,45 @@ function Dashboard({
   );
 }
 
+function NoAccountPanel({
+  title,
+  onOpenAccounts,
+}: {
+  title: string;
+  onOpenAccounts: () => void;
+}) {
+  return (
+    <main className="min-w-0 flex-1 overflow-y-auto">
+      <header className="flex items-center justify-between gap-4 border-b border-slate-800/80 px-6 py-4 sm:px-8">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight text-white">{title}</h1>
+          <p className="text-xs text-slate-500">Account-scoped workspace</p>
+        </div>
+      </header>
+      <div className="mx-auto flex max-w-md flex-col items-center gap-4 p-8 text-center">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30">
+          <UserRound className="h-6 w-6" aria-hidden="true" />
+        </div>
+        <div className="space-y-1">
+          <h2 className="text-base font-semibold text-white">Add a Telegram account first</h2>
+          <p className="text-sm leading-relaxed text-slate-400">
+            Each account keeps its own encrypted session, link library, queue, history, and
+            dashboard analytics. Save your app-level API credentials and sign in to get started.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenAccounts}
+          className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+        >
+          <UserRound className="h-4 w-4" aria-hidden="true" />
+          Set up accounts
+        </button>
+      </div>
+    </main>
+  );
+}
+
 function BridgeUnavailable({ message }: { message: string }) {
   return (
     <div className="flex h-full items-center justify-center p-8">
@@ -846,6 +1068,10 @@ export default function App() {
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<TelegramAccountRecord[]>([]);
+  const [accountsError, setAccountsError] = useState<string | null>(null);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
+  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
 
   useEffect(() => {
     const api = window.telejoin;
@@ -937,10 +1163,39 @@ export default function App() {
     }
   }, []);
 
-  const handleTelegramStatusChange = useCallback((next: TelegramAccountStatus) => {
-    setTelegramStatus(next);
-    setTelegramError(null);
-  }, []);
+  const refreshAccounts = useCallback(
+    async (preferredAccountId?: number | null): Promise<void> => {
+      const accountsApi = window.telejoin?.accounts;
+      if (!accountsApi) {
+        setAccountsError("The desktop bridge is unavailable.");
+        setAccountsLoaded(true);
+        return;
+      }
+      try {
+        const result = await accountsApi.list();
+        if (result.ok) {
+          setAccounts(result.data.accounts);
+          setAccountsError(null);
+          setSelectedAccountId((current) => {
+            const preferred =
+              preferredAccountId !== undefined
+                ? preferredAccountId
+                : current !== null
+                  ? current
+                  : undefined;
+            return chooseAccountId(result.data.accounts, preferred);
+          });
+        } else {
+          setAccountsError(result.error.message);
+        }
+      } catch (error: unknown) {
+        setAccountsError(describeError(error));
+      } finally {
+        setAccountsLoaded(true);
+      }
+    },
+    []
+  );
 
   const refreshSettings = useCallback(async () => {
     const settingsApi = window.telejoin?.settings;
@@ -966,19 +1221,23 @@ export default function App() {
     setSettingsError(null);
   }, []);
 
-  const queueRefreshInFlight = useRef(false);
+  const queueRequestId = useRef(0);
   const refreshQueue = useCallback(async () => {
     const queue = window.telejoin?.queue;
+    const requestId = queueRequestId.current + 1;
+    queueRequestId.current = requestId;
     if (!queue) {
       setQueueError("The desktop bridge is unavailable.");
       return;
     }
-    if (queueRefreshInFlight.current) {
-      return;
-    }
-    queueRefreshInFlight.current = true;
     try {
-      const result = await queue.get();
+      const result =
+        selectedAccountId !== null
+          ? await queue.getAccount(selectedAccountId)
+          : await queue.get();
+      if (requestId !== queueRequestId.current) {
+        return;
+      }
       if (result.ok) {
         setQueueState(result.data);
         setQueueError(null);
@@ -986,31 +1245,35 @@ export default function App() {
         setQueueError(result.error.message);
       }
     } catch (error: unknown) {
-      setQueueError(describeError(error));
-    } finally {
-      queueRefreshInFlight.current = false;
+      if (requestId === queueRequestId.current) {
+        setQueueError(describeError(error));
+      }
     }
-  }, []);
+  }, [selectedAccountId]);
 
   const handleQueueChange = useCallback((next: QueueState) => {
     setQueueState(next);
     setQueueError(null);
   }, []);
 
-  const dashboardRefreshInFlight = useRef(false);
+  const dashboardRequestId = useRef(0);
   const refreshDashboard = useCallback(async () => {
     const dashboardApi = window.telejoin?.dashboard;
+    const requestId = dashboardRequestId.current + 1;
+    dashboardRequestId.current = requestId;
     if (!dashboardApi) {
       setDashboardError("The desktop bridge is unavailable.");
       return;
     }
-    if (dashboardRefreshInFlight.current) {
-      return;
-    }
-    dashboardRefreshInFlight.current = true;
     setDashboardLoading(true);
     try {
-      const result = await dashboardApi.get();
+      const result =
+        selectedAccountId !== null
+          ? await dashboardApi.getAccount(selectedAccountId)
+          : await dashboardApi.get();
+      if (requestId !== dashboardRequestId.current) {
+        return;
+      }
       if (result.ok) {
         setDashboard(result.data);
         setDashboardError(null);
@@ -1018,12 +1281,50 @@ export default function App() {
         setDashboardError(result.error.message);
       }
     } catch (error: unknown) {
-      setDashboardError(describeError(error));
+      if (requestId === dashboardRequestId.current) {
+        setDashboardError(describeError(error));
+      }
     } finally {
-      dashboardRefreshInFlight.current = false;
-      setDashboardLoading(false);
+      if (requestId === dashboardRequestId.current) {
+        setDashboardLoading(false);
+      }
     }
+  }, [selectedAccountId]);
+
+  const handleRefreshAccounts = useCallback(async (): Promise<void> => {
+    await refreshAccounts();
+    await refreshTelegramStatus();
+    void refreshQueue();
+    void refreshDashboard();
+  }, [refreshAccounts, refreshTelegramStatus, refreshQueue, refreshDashboard]);
+
+  const handleAccountsChanged = useCallback(
+    async (preferredAccountId?: number | null): Promise<void> => {
+      await refreshAccounts(preferredAccountId);
+      void refreshTelegramStatus();
+      if (preferredAccountId === selectedAccountId) {
+        void refreshQueue();
+        void refreshDashboard();
+      }
+    },
+    [
+      refreshAccounts,
+      refreshTelegramStatus,
+      refreshQueue,
+      refreshDashboard,
+      selectedAccountId,
+    ]
+  );
+
+  const handleSelectAccount = useCallback((accountId: number) => {
+    setSelectedAccountId(accountId);
   }, []);
+
+  useEffect(() => {
+    if (accountsLoaded) {
+      storeAccountId(selectedAccountId);
+    }
+  }, [accountsLoaded, selectedAccountId]);
 
   const backendPhase = state?.backend.phase ?? null;
 
@@ -1047,11 +1348,13 @@ export default function App() {
   useEffect(() => {
     if (backendPhase === "ready") {
       void refreshTelegramStatus();
-      void refreshQueue();
       void refreshSettings();
-      void refreshDashboard();
+      void refreshAccounts();
     } else {
       setTelegramStatus(null);
+      setTelegramError(null);
+      queueRequestId.current += 1;
+      dashboardRequestId.current += 1;
       setQueueState(null);
       setQueueError(null);
       setSettings(null);
@@ -1059,14 +1362,29 @@ export default function App() {
       setDashboard(null);
       setDashboardError(null);
       setDashboardLoading(false);
+      setAccounts([]);
+      setAccountsError(null);
+      setAccountsLoaded(false);
+      setSelectedAccountId(null);
     }
-  }, [
-    backendPhase,
-    refreshTelegramStatus,
-    refreshQueue,
-    refreshSettings,
-    refreshDashboard,
-  ]);
+  }, [backendPhase, refreshTelegramStatus, refreshSettings, refreshAccounts]);
+
+  // When the active account changes (or accounts finish loading), reset
+  // account-scoped data and reload it from the selected account's endpoints.
+  useEffect(() => {
+    if (backendPhase !== "ready" || !accountsLoaded) {
+      return;
+    }
+    queueRequestId.current += 1;
+    dashboardRequestId.current += 1;
+    setQueueState(null);
+    setQueueError(null);
+    setDashboard(null);
+    setDashboardError(null);
+    setDashboardLoading(false);
+    void refreshQueue();
+    void refreshDashboard();
+  }, [backendPhase, accountsLoaded, selectedAccountId, refreshQueue, refreshDashboard]);
 
   useEffect(() => {
     if (backendPhase === "ready" && (view === "queue" || view === "history")) {
@@ -1090,6 +1408,11 @@ export default function App() {
     }, 1500);
     return () => window.clearInterval(timer);
   }, [backendPhase, queueIsRunning, refreshQueue]);
+
+  const selectedAccount =
+    accounts.find((account) => account.id === selectedAccountId) ?? null;
+  const readOnly =
+    selectedAccount?.accountKind === "legacy_v1" || selectedAccount?.readOnly === true;
 
   if (bridgeError) {
     return <BridgeUnavailable message={bridgeError} />;
@@ -1124,30 +1447,42 @@ export default function App() {
 
   if (backend.phase === "ready") {
     const sidebar = (
-      <Sidebar version={state.appVersion} activeView={view} onNavigate={setView} />
+      <Sidebar
+        version={state.appVersion}
+        activeView={view}
+        onNavigate={setView}
+        accounts={accounts}
+        selectedAccountId={selectedAccountId}
+        onSelectAccount={handleSelectAccount}
+      />
     );
     if (view === "telegram") {
       return (
         <div className="flex min-h-0 flex-1">
           {sidebar}
-          <TelegramScreen
-            status={telegramStatus}
-            statusError={telegramError}
-            onStatusChange={handleTelegramStatusChange}
-            onRefreshStatus={refreshTelegramStatus}
-            onBack={() => setView("dashboard")}
+          <AccountsScreen
+            accounts={accounts}
+            accountsError={accountsError}
+            selectedAccountId={selectedAccountId}
+            onSelectAccount={handleSelectAccount}
+            onAccountsChanged={handleAccountsChanged}
           />
         </div>
       );
     }
-    if (view === "add") {
+    if (view === "links") {
       return (
         <div className="flex min-h-0 flex-1">
           {sidebar}
-          <AddLinksScreen
-            onQueueChange={handleQueueChange}
-            onOpenQueue={() => setView("queue")}
-          />
+          {selectedAccount && selectedAccountId !== null ? (
+            <LinksScreen
+              key={selectedAccountId}
+              accountId={selectedAccountId}
+              readOnly={readOnly}
+            />
+          ) : (
+            <NoAccountPanel title="Link library" onOpenAccounts={() => setView("telegram")} />
+          )}
         </div>
       );
     }
@@ -1156,13 +1491,20 @@ export default function App() {
         <div className="flex min-h-0 flex-1">
           {sidebar}
           <QueueScreen
+            key={selectedAccountId ?? "legacy-unscoped"}
             state={queueState}
             loadError={queueError}
-            telegramConnected={telegramStatus?.connected === true}
+            telegramConnected={
+              selectedAccount
+                ? selectedAccount.connected && !readOnly
+                : telegramStatus?.connected === true
+            }
             onQueueChange={handleQueueChange}
             onRefresh={refreshQueue}
-            onOpenAddLinks={() => setView("add")}
+            onOpenAddLinks={() => setView("links")}
             onOpenTelegram={() => setView("telegram")}
+            accountId={selectedAccountId}
+            readOnly={readOnly}
           />
         </div>
       );
@@ -1171,7 +1513,11 @@ export default function App() {
       return (
         <div className="flex min-h-0 flex-1">
           {sidebar}
-          <HistoryScreen onOpenAddLinks={() => setView("add")} />
+          <HistoryScreen
+            key={selectedAccountId ?? "legacy-unscoped"}
+            accountId={selectedAccountId}
+            onOpenAddLinks={() => setView("links")}
+          />
         </div>
       );
     }
@@ -1205,6 +1551,11 @@ export default function App() {
         onNavigate={setView}
         onRefreshTelegram={refreshTelegramStatus}
         onRefreshDashboard={refreshDashboard}
+        onRefreshAccounts={handleRefreshAccounts}
+        accounts={accounts}
+        selectedAccount={selectedAccount}
+        readOnly={readOnly}
+        onSelectAccount={handleSelectAccount}
       />
     );
   }

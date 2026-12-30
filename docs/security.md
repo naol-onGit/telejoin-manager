@@ -1,4 +1,8 @@
+<<<<<<< HEAD
 # Security Guide
+=======
+# Security Guide (Milestone 9 + V2)
+>>>>>>> 8869a65 (feat(v2): add multi-account desktop UI and final packaging verification)
 
 TeleJoin Manager is a local-first Windows desktop application that handles a personal Telegram session and private invitation links. This guide summarizes the security controls that are implemented and tested, the threat model they address, and the checks to run before a release.
 
@@ -53,7 +57,7 @@ Out of scope for the first release:
 - Permission requests, permission checks, and device permissions all return `false`.
 - Defense in depth behind the renderer CSP: the production Electron session cancels every `http:`, `https:`, `ws:`, and `wss:` request in `webRequest.onBeforeRequest`. In development only the Vite origin (and matching local WebSocket) is allowed.
 - Production CSP: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
-- The preload exposes only `window.telejoin` with the fixed `system`, `telegram`, `queue`, `history`, `dashboard`, and `settings` namespaces. There is no filesystem, shell, or raw `ipcRenderer` access.
+- The preload exposes only `window.telejoin` with the fixed `system`, `telegram`, `accounts`, `links`, `queue`, `history`, `dashboard`, and `settings` namespaces. There is no filesystem, shell, or raw `ipcRenderer` access. V2 link copy resolves the URL in main (backend lookup → Electron clipboard) and returns only `{ linkId, linkType, copied: true }`; private invite URLs never reach the renderer, logs, or history.
 - Every `ipcMain.handle` call validates the sender (`webContents` is the main window, main frame only, URL matches the allowed renderer URL), validates argument shapes (rejecting unknown keys and wrong types), and returns structured `{ ok, data | error }` results.
 - The token and backend port never reach the renderer; only the sanitized `AppStatePayload` is pushed over IPC.
 
@@ -61,9 +65,9 @@ Out of scope for the first release:
 
 - Runtime data lives only under `%LOCALAPPDATA%\TeleJoinManager\`.
 - A random 32-byte AES-256-GCM key is stored at `config\session.key` wrapped with Windows DPAPI (current user). Missing or unreadable keys never cause a silent replacement; the backend returns `storage_error`.
-- `sessions\telegram.session.enc` and `config\telegram_credentials.enc` are AES-256-GCM sealed files with purpose binding and tamper detection.
-- Private queue invite URLs are encrypted with AES-256-GCM (`queue-invite-url` purpose); duplicate detection uses keyed HMAC-SHA256 fingerprints. The API, UI, logs, history, and notifications expose only masked values such as `t.me/+...3456`.
-- Backups are created before migrations, timestamped, and only the newest 5 are kept.
+- `sessions\telegram.session.enc` (migrated/first account) and `sessions\account-<id>.session.enc` (additional accounts), plus app-level `config\telegram_credentials.enc`, are AES-256-GCM sealed files with purpose binding and tamper detection. Each account session is isolated; account removal revokes/deletes its session. Account ownership is enforced by the backend for links, queues, history, dashboard, and exports; the hidden `legacy_v1` owner is readable/exportable but rejects every mutation with `legacy_account_read_only`.
+- Private queue and collected-link invite URLs are encrypted with AES-256-GCM using the shared `queue-invite-url` purpose; duplicate detection uses keyed HMAC-SHA256 fingerprints. The API, UI, logs, history, and notifications expose only masked values such as `t.me/+...3456`.
+- Backups are created before migrations, timestamped, and only the newest 5 regular backups are kept. V1→V2 upgrades create a pinned `backups\pre-v2\` bundle (database plus encrypted config/session files and manifest) that survives normal rotation; failed upgrades restore the pre-migration database and leave a diagnostic copy.
 - SQLite runs in WAL mode with foreign keys and `secure_delete`; graceful shutdown checkpoints the WAL.
 - **Delete all local data** stops the backend, clears Chromium storage/cache, then removes only direct children of the application data directory. `isSafeDataDirectory` requires an absolute path, the exact basename `TeleJoinManager`, sufficient path depth, rejects drive roots, home directories, and ancestors of the home directory, and refuses a directory that is a symlink/junction or not a directory. `resetDataDirectory` validates the raw argument before resolving it, so an empty path can never resolve to the current working directory.
 
@@ -77,20 +81,21 @@ Out of scope for the first release:
 - Native notifications use safe masked labels and never include invite codes or hashes.
 - The per-launch token, API hash, login code, two-step password, plaintext invite links, and session strings are intentionally never logged by either process. The end-to-end test scans the whole data folder for a private invite code and checks logs for token/Authorization header material.
 
-### Packaging and distribution (Milestone 9)
+### Packaging and distribution (Milestone 9 + V2)
 
 - `TeleJoin-Manager-Setup.exe` is built by electron-builder + NSIS from the built renderer, compiled Electron code, and the PyInstaller one-directory backend bundle. The installer contains no user data, databases, logs, keys, or Telegram sessions.
 - Installation is per-user under `%LOCALAPPDATA%\Programs\TeleJoin Manager\` without administrator elevation; the installer does not request or use elevation.
 - Upgrades and uninstall preserve `%LOCALAPPDATA%\TeleJoinManager\`; only the confirmed in-app **Delete all local data** action removes its contents.
 - The installer and executables are unsigned. `scripts/build_release.ps1` writes `release\TeleJoin-Manager-Setup.exe.sha256`; recipients should verify the hash before running the installer and expect a possible SmartScreen unknown-publisher warning.
 - The packaged app still binds only `127.0.0.1` on an ephemeral port, passes the per-launch token over stdin, disables docs, enforces the same headers/body limits/schemas, and keeps the renderer sandbox/CSP/network block. Packaged-app smoke checks confirmed readiness, authenticated health, `/docs` 404, graceful shutdown with no orphaned backend, and no token in logs; `TELEJOIN_DATA_DIR_OVERRIDE` is ignored in packaged builds.
+- Final V2 package verification (`npm run test:packaged`, `scripts/verify_packaged.py`) additionally confirmed the bundled backend reports schema `0002_v2_account_ownership`, hides `/docs`, serves authenticated accounts/credentials/queue APIs, upgrades a disposable V1 database with its pinned pre-V2 backup, and performs packaged Electron launches in fresh and V1-upgrade modes with redirected `LOCALAPPDATA`/`APPDATA`, no orphaned backend, and no token/Authorization material in logs. The checks run on temporary data; the NSIS installer install/upgrade/uninstall cycle remains part of clean-machine QA.
 
 ## 4. Explicit confirmation gates
 
 | Action | Renderer | Electron main | Backend |
 |---|---|---|---|
-| Start queue | Modal explains joins and Telegram limits; passes `true` only after confirmation | Requires raw IPC argument `=== true` | `QueueStartRequest.confirmed: StrictBool` plus service check before any worker/Telegram action |
-| Export queue CSV | Warning that file contains plaintext invitation links | Requires raw IPC argument `=== true` | `confirmed` field required before building CSV |
+| Start queue (V1 or account-scoped) | Modal explains joins and Telegram limits; passes `true` only after confirmation | Requires raw IPC argument `=== true` for `queue:start` and `queue:start-account` | `QueueStartRequest.confirmed: StrictBool` plus service check before any worker/Telegram action |
+| Export queue CSV (V1 or account-scoped) | Warning that file contains plaintext invitation links | Requires raw IPC argument `=== true` for `queue:export` and `queue:export-account` | `confirmed` field required before building CSV; account ownership enforced |
 | Export history CSV | Confirmation warning that CSV is plaintext | `confirmed === true` plus strict filters, unknown keys rejected | `confirmed` field required before querying/building CSV |
 | Delete all local data | Acknowledgment checkbox enables the destructive button; passes `true` | Requires raw IPC argument `=== true`; renderer never supplies a path | Not exposed to renderer; data folder is chosen by main |
 
@@ -111,14 +116,14 @@ The security-relevant tests are:
 
 - Backend `test_api.py`: token required/rejected, untrusted hosts (`evil.example`, `testserver`), security headers, disabled docs, oversized body (declared and streamed), unknown fields, shutdown, startup failure logging.
 - Backend `test_logging.py`: token/secret redaction including exceptions and private invitation URL patterns; quiet third-party loggers.
-- Backend `test_security.py`, `test_session_crypto.py`, `test_telegram_auth.py`, `test_queue_api.py`, `test_join_worker.py`, `test_m7_api.py`: constant-time token compare, DPAPI/AES-GCM storage, no plaintext secrets on disk or in API/logs, confirmation gates, CSV formula-injection guards, export caps, and join/FloodWait safety.
+- Backend `test_security.py`, `test_session_crypto.py`, `test_telegram_auth.py`, `test_queue_api.py`, `test_join_worker.py`, `test_m7_api.py`, `test_migrations_v2.py`, `test_accounts_api.py`, `test_links_api.py`, `test_account_data_api.py`, `test_account_worker.py`: constant-time token compare, DPAPI/AES-GCM storage, isolated account session/credentials files, V1→V2 backfill and pinned pre-V2 backup/restore, legacy read-only guard and account-ownership isolation, no plaintext secrets on disk or in API/logs, confirmation gates, CSV formula-injection guards, export caps, and join/FloodWait safety.
 - Desktop `tests/electron-ipc.test.cjs`: sender/frame URL rules, renderer network blocking (production and dev), confirmation validators, strict input validation.
 - Desktop `tests/electron-preload.test.cjs`: minimal sandbox-compatible preload, channel allowlist, explicit confirmation forwarding.
 - Desktop `tests/backend-manager.test.cjs`: handshake through stdin, token redaction in failures/logs, no environment token leak, shutdown/kill behavior.
 - Desktop `tests/data-reset.test.cjs`: refuses roots, home, shallow/ancestor paths, wrong basenames, symlinks/junctions, and empty/relative paths; child-process cwd sentinel; removes only data-folder children.
-- `tests/electron-e2e.cjs` with `electron/e2e.ts`: real Electron + real Python backend scenario driving `window.telejoin` and the React UI: no Node globals, CSP `connect-src 'none'`, renderer network request blocked, confirmation gates, strict IPC validation, settings/queue/history/dashboard round-trips, masked invites, no secret in logs/data folder, graceful shutdown and no orphaned processes.
+- `tests/electron-e2e.cjs` with `electron/e2e.ts` (37 checks): real Electron + real Python backend scenario driving `window.telejoin` and the React UI: no Node globals, CSP `connect-src 'none'`, renderer network request blocked, V1/V2 confirmation gates, strict IPC validation including account/link/batch parameters, settings/queue/history/dashboard round-trips, masked invites, no secret in logs/data folder, graceful shutdown and no orphaned processes.
 - `scripts/verify_repository.ps1`: required files, ignore rules for secrets/runtime/build outputs, repository hygiene.
-- Packaged-app checks (Milestone 9, local): installed silent per-user install, packaged backend handshake/health/graceful shutdown, installed Electron app startup with redirected `LOCALAPPDATA`/`APPDATA`, graceful window close, no orphaned backend, uninstall preserves data; see [qa.md](qa.md) section 3.
+- `npm run test:packaged` (`scripts/verify_packaged.py`, final V2 local): installer checksum/layout, packaged backend handshake/schema 0002/auth APIs/docs 404/graceful shutdown, disposable V1→V2 upgrade with preserved data and pinned pre-V2 backup, packaged Electron fresh + V1-upgrade launches with redirected `LOCALAPPDATA`/`APPDATA`, graceful close, no orphan, no token leak. Milestone 9 local installer checks additionally covered silent per-user install/reinstall/uninstall with data preservation; see [qa.md](qa.md) section 3.
 
 ## 6. Reporting and known limitations
 
@@ -126,4 +131,5 @@ The security-relevant tests are:
 - The app has no auto-update mechanism yet.
 - Accessibility and UI hardening against a compromised renderer rely on Electron sandboxing, CSP, IPC validation, and the network block; the renderer is not a security boundary on its own.
 - The installer and executables are unsigned; code signing is not implemented in this release. Until signing is added, verify the installer source and SHA-256 checksum before distribution and expect a possible SmartScreen warning.
-- True clean-machine testing (Windows Sandbox or clean VM) remains a manual release gate; see [qa.md](qa.md) section 3.
+- True clean-machine testing (Windows Sandbox or clean VM) remains a manual release gate; see [qa.md](qa.md) section 3. The final V2 NSIS installer's silent install/upgrade/uninstall cycle should be repeated there (`test:packaged` verifies `release\win-unpacked`, not the installer).
+- App-level theme/notification preferences are shared across accounts; per-account `account_settings` storage exists but no per-account settings API/UI is wired yet. Removed accounts are soft-removed and their historical rows are retained.

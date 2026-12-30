@@ -228,6 +228,75 @@ describe("QueueNotificationWatcher", () => {
     );
   });
 
+  it("watches every active Telegram account queue independently", async () => {
+    const states = new Map([
+      [1, queueState({ status: "running", items: [item()] })],
+      [2, queueState({ status: "running", items: [item({ id: 2, queueId: 2 })] })],
+    ]);
+    const notifications = [];
+    let legacyCalls = 0;
+    const watcher = new QueueNotificationWatcher({
+      client: {
+        getQueue: async () => {
+          legacyCalls += 1;
+          return { ok: true, data: states.get(1) };
+        },
+        getSettings: async () => ({ ok: true, data: SETTINGS }),
+        listAccounts: async () => ({
+          ok: true,
+          data: {
+            accounts: [
+              {
+                id: 1,
+                accountKind: "telegram",
+                connectionStatus: "connected",
+                connected: true,
+                readOnly: false,
+                telegramUserId: 10,
+                username: "one",
+                displayName: "One",
+                phoneMasked: "+1***1",
+                connectedAt: null,
+                lastVerifiedAt: null,
+                removedAt: null,
+              },
+              {
+                id: 2,
+                accountKind: "telegram",
+                connectionStatus: "connected",
+                connected: true,
+                readOnly: false,
+                telegramUserId: 20,
+                username: "two",
+                displayName: "Two",
+                phoneMasked: "+2***2",
+                connectedAt: null,
+                lastVerifiedAt: null,
+                removedAt: null,
+              },
+            ],
+          },
+        }),
+        getAccountQueue: async (accountId) => ({ ok: true, data: states.get(accountId) }),
+      },
+      notify: (payload) => notifications.push(payload),
+    });
+
+    await watcher.poll();
+    assert.deepEqual(notifications, []);
+
+    states.set(
+      2,
+      queueState({ status: "completed", items: [item({ id: 2, queueId: 2, status: "joined" })] })
+    );
+    await watcher.poll();
+
+    assert.equal(legacyCalls, 0);
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].title, "Queue completed");
+    assert.match(notifications[0].body, /1 joined/);
+  });
+
   it("ignores backend errors without throwing", async () => {
     const notifications = [];
     const watcher = new QueueNotificationWatcher({
