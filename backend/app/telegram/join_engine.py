@@ -29,6 +29,21 @@ FATAL_AUTH_CODES = frozenset({"session_revoked", "session_conflict", "account_un
 
 
 @dataclass(frozen=True)
+class LinkInspection:
+    """Read-only link inspection result for collected-link validation."""
+
+    status: str
+    access_requirement: str = "unknown"
+    community_id: int | None = None
+    community_username: str | None = None
+    community_title: str | None = None
+    evidence_code: str | None = None
+    evidence_message: str | None = None
+    retry_after_seconds: int | None = None
+    fatal_auth: bool = False
+
+
+@dataclass(frozen=True)
 class JoinOutcome:
     """Result of one link attempt, ready to be persisted by the queue."""
 
@@ -299,6 +314,192 @@ def _extract_chat(result: Any) -> Any:
     if updates is not None and updates is not result:
         return _extract_chat(updates)
     return None
+
+
+def _inspection(
+    status: str,
+    community: _Community | None = None,
+    *,
+    access_requirement: str = "unknown",
+    evidence_code: str | None = None,
+    evidence_message: str | None = None,
+    retry_after_seconds: int | None = None,
+    fatal_auth: bool = False,
+) -> LinkInspection:
+    info = community or _Community()
+    return LinkInspection(
+        status=status,
+        access_requirement=access_requirement,
+        community_id=info.id,
+        community_username=info.username,
+        community_title=info.title,
+        evidence_code=evidence_code,
+        evidence_message=evidence_message,
+        retry_after_seconds=retry_after_seconds,
+        fatal_auth=fatal_auth,
+    )
+
+
+def _inspection_from_outcome(
+    outcome: JoinOutcome,
+    *,
+    access_requirement: str = "unknown",
+) -> LinkInspection:
+    status_map = {
+        "joined": "already_member",
+        "already_joined": "already_member",
+        "approval_required": "active",
+        "invalid": "invalid",
+        "expired": "expired",
+        "rate_limited": "rate_limited",
+    }
+    status = status_map.get(outcome.status, "failed")
+    return _inspection(
+        status,
+        _Community(
+            id=outcome.community_id,
+            username=outcome.community_username,
+            title=outcome.community_title,
+        ),
+        access_requirement=access_requirement,
+        evidence_code=outcome.error_code,
+        evidence_message=outcome.error_message,
+        retry_after_seconds=outcome.retry_after_seconds,
+        fatal_auth=outcome.fatal_auth,
+    )
+
+
+async def inspect_public_link(client: Any, username: str) -> LinkInspection:
+    """Inspect a public username without joining or sending a join request."""
+
+    if not isinstance(username, str) or not username.strip():
+        return _inspection(
+            "invalid",
+            evidence_code="username_invalid",
+            evidence_message="This public username is not valid.",
+        )
+    cleaned_username = username.strip().lstrip("@").lower()
+    try:
+        entity = await client.get_entity(cleaned_username)
+    except ValueError:
+        return _inspection(
+            "invalid",
+            evidence_code="username_not_found",
+            evidence_message="This public username could not be found on Telegram.",
+        )
+    except Exception as error:
+        return _inspection_from_outcome(map_exception(error))
+
+    if not isinstance(entity, (types.Channel, types.Chat)):
+        return _inspection(
+            "invalid",
+            evidence_code="not_group_or_channel",
+            evidence_message="This username does not point to a Telegram group or channel.",
+        )
+
+    community = _community_from_entity(entity)
+    approval_required = bool(getattr(entity, "join_request", False))
+    access = "approval_required" if approval_required else "direct"
+    try:
+        member = await _is_participant(client, entity)
+    except Exception as error:
+        return _inspection_from_outcome(map_exception(error, community), access_requirement=access)
+    if member:
+        return _inspection(
+            "already_member",
+            community,
+            access_requirement=access,
+            evidence_code="already_member",
+            evidence_message="This Telegram account is already a member.",
+        )
+    if isinstance(entity, types.Chat):
+        return _inspection(
+            "failed",
+            community,
+            access_requirement=access,
+            evidence_code="unsupported_chat",
+            evidence_message="Basic groups cannot be joined from a public username.",
+        )
+    if approval_required:
+        return _inspection(
+            "active",
+            community,
+            access_requirement="approval_required",
+            evidence_code="approval_required",
+            evidence_message="An administrator must approve join requests for this community.",
+        )
+    return _inspection(
+        "active",
+        community,
+        access_requirement="direct",
+        evidence_code="active",
+        evidence_message=None,
+    )
+
+
+async def inspect_private_invite(client: Any, invite_url: str) -> LinkInspection:
+    """Inspect a private invitation without importing or joining it."""
+
+    try:
+        parsed = parse_link(invite_url)
+    except LinkParseError:
+        return _inspection(
+            "invalid",
+            evidence_code="invite_invalid",
+            evidence_message="This private invitation link is not valid.",
+        )
+    invite_hash = parsed.invite_hash
+    if parsed.kind != "private_invite" or not invite_hash:
+        return _inspection(
+            "invalid",
+            evidence_code="invite_invalid",
+            evidence_message="This private invitation link is not valid.",
+        )
+
+    try:
+        invite = await client(CheckChatInviteRequest(invite_hash))
+    except Exception as error:
+        return _inspection_from_outcome(map_exception(error))
+
+    if isinstance(invite, types.ChatInviteAlready):
+        chat = getattr(invite, "chat", None)
+        return _inspection(
+            "already_member",
+            _community_from_entity(chat),
+            access_requirement="direct",
+            evidence_code="already_member",
+            evidence_message="This Telegram account is already a member.",
+        )
+    if isinstance(invite, types.ChatInvite):
+        community = _Community(title=_clean_text(getattr(invite, "title", None), 255))
+        if bool(getattr(invite, "request_needed", False)):
+            return _inspection(
+                "active",
+                community,
+                access_requirement="approval_required",
+                evidence_code="approval_required",
+                evidence_message="An administrator must approve join requests for this community.",
+            )
+        return _inspection(
+            "active",
+            community,
+            access_requirement="direct",
+            evidence_code="active",
+            evidence_message=None,
+        )
+    if isinstance(invite, types.ChatInvitePeek):
+        return _inspection(
+            "active",
+            _community_from_entity(getattr(invite, "chat", None)),
+            access_requirement="direct",
+            evidence_code="active",
+            evidence_message=None,
+        )
+    return _inspection(
+        "failed",
+        evidence_code="telegram_error",
+        evidence_message="Telegram returned an unexpected invitation response.",
+    )
 
 
 async def join_public_link(

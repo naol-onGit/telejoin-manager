@@ -237,7 +237,7 @@ If Electron crashes or is killed, the OS closes the stdin pipe and the backend's
 | `%LOCALAPPDATA%\TeleJoinManager\config\telegram_credentials.enc` | Encrypted Telegram API ID and API hash |
 | `%LOCALAPPDATA%\TeleJoinManager\backups\` | Timestamped pre-migration database backups (newest 5 kept) |
 
-The persistent queue, its items, activity history, and app settings (`app_settings` row `app_preferences`) are stored in `database\telejoin.db` (no new migration was needed; `0001_initial` already contains the tables). Private invite URLs exist there only as AES-256-GCM ciphertext; duplicate detection uses keyed HMAC fingerprints. CSV exports are never stored in the data folder by the app; the main-process save dialog writes them to a user-chosen location outside it (and the History/Queue UI warns that they are plaintext).
+The persistent queue, its items, activity history, and app settings (`app_settings` row `app_preferences`) are stored in `database\telejoin.db`; V1 created those tables in `0001_initial`, and V2 Phase 2A adds account ownership in `0002_v2_account_ownership` with a backward-compatible backfill. Private invite URLs exist there only as AES-256-GCM ciphertext; duplicate detection uses keyed HMAC fingerprints. CSV exports are never stored in the data folder by the app; the main-process save dialog writes them to a user-chosen location outside it (and the History/Queue UI warns that they are plaintext).
 
 There is no plaintext Telegram `.session` file. If `config\session.key` is missing or belongs to another Windows user, encrypted files cannot be read and the backend reports `storage_error`; it never silently creates a replacement key over existing data.
 

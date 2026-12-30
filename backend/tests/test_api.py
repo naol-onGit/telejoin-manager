@@ -54,7 +54,7 @@ def test_health_returns_status_for_authorized_request(api, token: str) -> None:
     assert body["service"] == "telejoin-backend"
     assert body["version"] == __version__
     assert body["uptime_seconds"] >= 0
-    assert body["database"] == {"status": "ok", "schema_revision": "0001_initial"}
+    assert body["database"] == {"status": "ok", "schema_revision": "0002_v2_account_ownership"}
 
 
 def test_security_headers_are_present(api, token: str) -> None:
@@ -209,7 +209,7 @@ def test_health_reports_degraded_when_database_check_fails(api, token: str, monk
 
     assert response.status_code == 503
     assert response.json()["status"] == "degraded"
-    assert response.json()["database"] == {"status": "unavailable", "schema_revision": "0001_initial"}
+    assert response.json()["database"] == {"status": "unavailable", "schema_revision": "0002_v2_account_ownership"}
 
 
 def test_startup_failure_is_logged_and_propagated(make_settings: Callable[..., Settings]) -> None:

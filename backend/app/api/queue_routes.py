@@ -13,6 +13,7 @@ from app.schemas.dashboard import (
     HistoryExportRequest,
     QueueExportRequest,
 )
+from app.api.account_resolution import resolve_v1_account_id
 from app.schemas.queue import (
     ClearCompletedResponse,
     HistoryEventResponse,
@@ -23,16 +24,25 @@ from app.schemas.queue import (
     LinkPreviewResponse,
     LinkPreviewSummary,
     LinkReviewEntry,
+    QueueBatchAddResponse,
+    QueueBatchEntryResponse,
+    QueueBatchPreviewResponse,
+    QueueBatchSelectionRequest,
+    QueueBatchSummary,
     QueueCountsResponse,
     QueueInfoResponse,
     QueueItemResponse,
     QueueStartRequest,
     QueueStateResponse,
 )
+from app.services.account_scope import AccountScopeError
 from app.services.queue_service import (
     HistoryPage,
     LinkAddResult,
     LinkPreview,
+    QueueBatchAddResult,
+    QueueBatchEntry,
+    QueueBatchPreview,
     QueueError,
     QueueService,
     QueueState,
@@ -58,7 +68,7 @@ def _service(request: Request) -> QueueService:
     return service
 
 
-def _http_error(error: QueueError) -> HTTPException:
+def _http_error(error: QueueError | AccountScopeError) -> HTTPException:
     return HTTPException(
         status_code=error.http_status,
         detail={
@@ -73,7 +83,7 @@ def _http_error(error: QueueError) -> HTTPException:
 async def _run(operation: Any) -> Any:
     try:
         return await operation
-    except QueueError as error:
+    except (QueueError, AccountScopeError) as error:
         raise _http_error(error) from error
     except SecretStorageError as error:
         logger.error("Protected queue storage failed (%s)", type(error).__name__)
@@ -144,12 +154,33 @@ def _export_response(export: Any) -> ExportFileResponse:
     )
 
 
-async def _telegram_connected(request: Request) -> bool:
+async def _telegram_connected(
+    request: Request,
+    account_id: int | None = None,
+) -> bool:
     auth = getattr(request.app.state, "telegram_auth", None)
     if auth is None:
         return False
-    status_result = await auth.get_status()
-    return bool(status_result.connected)
+    return bool(await auth.is_account_connected(account_id))
+
+
+def _batch_entry_response(entry: QueueBatchEntry) -> QueueBatchEntryResponse:
+    return QueueBatchEntryResponse(**asdict(entry))
+
+
+def _batch_preview_response(result: QueueBatchPreview) -> QueueBatchPreviewResponse:
+    return QueueBatchPreviewResponse(
+        entries=[_batch_entry_response(entry) for entry in result.entries],
+        summary=QueueBatchSummary(**result.summary),
+    )
+
+
+def _batch_add_response(result: QueueBatchAddResult) -> QueueBatchAddResponse:
+    return QueueBatchAddResponse(
+        entries=[_batch_entry_response(entry) for entry in result.entries],
+        summary=QueueBatchSummary(**result.summary),
+        queue=_state_response(result.state),
+    )
 
 
 def _notify_worker(request: Request) -> None:
@@ -163,7 +194,8 @@ async def get_queue(request: Request) -> QueueStateResponse:
     """Return the persistent queue, its items, and status counts."""
 
     service = _service(request)
-    return _state_response(await _run(service.get_state()))
+    account_id = await resolve_v1_account_id(request)
+    return _state_response(await _run(service.get_state(account_id=account_id)))
 
 
 @router.post("/queue/links/preview", response_model=LinkPreviewResponse)
@@ -171,7 +203,10 @@ async def preview_links(payload: LinkBatchRequest, request: Request) -> LinkPrev
     """Validate pasted links and detect duplicates without changing the queue."""
 
     service = _service(request)
-    return _preview_response(await _run(service.preview_links(payload.text)))
+    account_id = await resolve_v1_account_id(request)
+    return _preview_response(
+        await _run(service.preview_links(payload.text, account_id=account_id))
+    )
 
 
 @router.post("/queue/links", response_model=LinkAddResponse)
@@ -179,7 +214,10 @@ async def add_links(payload: LinkBatchRequest, request: Request) -> LinkAddRespo
     """Persist valid, non-duplicate links from a batch of up to 50."""
 
     service = _service(request)
-    response = _add_response(await _run(service.add_links(payload.text)))
+    account_id = await resolve_v1_account_id(request)
+    response = _add_response(
+        await _run(service.add_links(payload.text, account_id=account_id))
+    )
     _notify_worker(request)
     return response
 
@@ -192,11 +230,18 @@ async def start_queue(
     """Start a queue after explicit confirmation, state checks, and auth check."""
 
     service = _service(request)
+    account_id = await resolve_v1_account_id(request)
     confirmed = payload.confirmed if payload is not None else False
 
     async def operation() -> QueueState:
-        connected = await _telegram_connected(request) if confirmed else False
-        return await service.start(telegram_connected=connected, confirmed=confirmed)
+        connected = (
+            await _telegram_connected(request, account_id) if confirmed else False
+        )
+        return await service.start(
+            telegram_connected=connected,
+            confirmed=confirmed,
+            account_id=account_id,
+        )
 
     state = await _run(operation())
     _notify_worker(request)
@@ -208,7 +253,8 @@ async def pause_queue(request: Request) -> QueueStateResponse:
     """Pause a running queue; the active Telegram call finishes first."""
 
     service = _service(request)
-    state = await _run(service.pause())
+    account_id = await resolve_v1_account_id(request)
+    state = await _run(service.pause(account_id=account_id))
     _notify_worker(request)
     return _state_response(state)
 
@@ -218,10 +264,14 @@ async def resume_queue(request: Request) -> QueueStateResponse:
     """Resume a paused queue."""
 
     service = _service(request)
+    account_id = await resolve_v1_account_id(request)
 
     async def operation() -> QueueState:
-        connected = await _telegram_connected(request)
-        return await service.resume(telegram_connected=connected)
+        connected = await _telegram_connected(request, account_id)
+        return await service.resume(
+            telegram_connected=connected,
+            account_id=account_id,
+        )
 
     state = await _run(operation())
     _notify_worker(request)
@@ -233,7 +283,8 @@ async def stop_queue(request: Request) -> QueueStateResponse:
     """Stop an active queue and keep pending links for a later run."""
 
     service = _service(request)
-    state = await _run(service.stop())
+    account_id = await resolve_v1_account_id(request)
+    state = await _run(service.stop(account_id=account_id))
     _notify_worker(request)
     return _state_response(state)
 
@@ -243,7 +294,8 @@ async def retry_queue_item(item_id: int, request: Request) -> QueueStateResponse
     """Return a retryable item to pending."""
 
     service = _service(request)
-    state = await _run(service.retry_item(item_id))
+    account_id = await resolve_v1_account_id(request)
+    state = await _run(service.retry_item(item_id, account_id=account_id))
     _notify_worker(request)
     return _state_response(state)
 
@@ -253,7 +305,8 @@ async def remove_queue_item(item_id: int, request: Request) -> QueueStateRespons
     """Remove one item that is not currently being processed."""
 
     service = _service(request)
-    state = await _run(service.remove_item(item_id))
+    account_id = await resolve_v1_account_id(request)
+    state = await _run(service.remove_item(item_id, account_id=account_id))
     _notify_worker(request)
     return _state_response(state)
 
@@ -263,7 +316,8 @@ async def clear_completed(request: Request) -> ClearCompletedResponse:
     """Remove finished items from the queue."""
 
     service = _service(request)
-    result = await _run(service.clear_completed())
+    account_id = await resolve_v1_account_id(request)
+    result = await _run(service.clear_completed(account_id=account_id))
     _notify_worker(request)
     return ClearCompletedResponse(
         removed=result.removed,
@@ -282,8 +336,10 @@ async def list_history(
     """Return newest-first safe activity history with optional search filters."""
 
     service = _service(request)
+    account_id = await resolve_v1_account_id(request)
     page = await _run(
         service.list_history(
+            account_id=account_id,
             limit=limit,
             offset=offset,
             query=query,
@@ -301,8 +357,10 @@ async def export_history(
     """Build a safe history CSV after explicit confirmation."""
 
     service = _service(request)
+    account_id = await resolve_v1_account_id(request)
     export = await _run(
         service.export_history_csv(
+            account_id=account_id,
             confirmed=payload.confirmed,
             query=payload.query,
             event_type=payload.event_type,
@@ -319,5 +377,255 @@ async def export_queue(
     """Build a queue results CSV (including invitation links) after confirmation."""
 
     service = _service(request)
-    export = await _run(service.export_queue_csv(confirmed=payload.confirmed))
+    account_id = await resolve_v1_account_id(request)
+    export = await _run(
+        service.export_queue_csv(
+            account_id=account_id,
+            confirmed=payload.confirmed,
+        )
+    )
+    return _export_response(export)
+
+
+# --------------------------------------------- account-scoped V2 endpoints
+
+
+@router.get("/accounts/{account_id}/queue", response_model=QueueStateResponse)
+async def get_account_queue(account_id: int, request: Request) -> QueueStateResponse:
+    """Return one account's persistent queue state."""
+
+    service = _service(request)
+    return _state_response(await _run(service.get_state(account_id=account_id)))
+
+
+@router.post(
+    "/accounts/{account_id}/queue/batch/preview",
+    response_model=QueueBatchPreviewResponse,
+)
+async def preview_queue_batch(
+    account_id: int,
+    payload: QueueBatchSelectionRequest,
+    request: Request,
+) -> QueueBatchPreviewResponse:
+    """Classify selected collected links before adding them to the queue."""
+
+    service = _service(request)
+    result = await _run(service.preview_collected_links(account_id, payload.link_ids))
+    return _batch_preview_response(result)
+
+
+@router.post(
+    "/accounts/{account_id}/queue/batch",
+    response_model=QueueBatchAddResponse,
+)
+async def add_queue_batch(
+    account_id: int,
+    payload: QueueBatchSelectionRequest,
+    request: Request,
+) -> QueueBatchAddResponse:
+    """Add eligible collected links to one account's queue."""
+
+    service = _service(request)
+    result = await _run(service.add_collected_links(account_id, payload.link_ids))
+    _notify_worker(request)
+    return _batch_add_response(result)
+
+
+@router.post(
+    "/accounts/{account_id}/queue/start",
+    response_model=QueueStateResponse,
+)
+async def start_account_queue(
+    account_id: int,
+    request: Request,
+    payload: QueueStartRequest | None = None,
+) -> QueueStateResponse:
+    """Start one account's queue after confirmation and its own auth check."""
+
+    service = _service(request)
+    confirmed = payload.confirmed if payload is not None else False
+
+    async def operation() -> QueueState:
+        connected = (
+            await _telegram_connected(request, account_id) if confirmed else False
+        )
+        return await service.start(
+            telegram_connected=connected,
+            confirmed=confirmed,
+            account_id=account_id,
+        )
+
+    state = await _run(operation())
+    _notify_worker(request)
+    return _state_response(state)
+
+
+@router.post(
+    "/accounts/{account_id}/queue/pause",
+    response_model=QueueStateResponse,
+)
+async def pause_account_queue(account_id: int, request: Request) -> QueueStateResponse:
+    """Pause one account's running queue."""
+
+    service = _service(request)
+    state = await _run(service.pause(account_id=account_id))
+    _notify_worker(request)
+    return _state_response(state)
+
+
+@router.post(
+    "/accounts/{account_id}/queue/resume",
+    response_model=QueueStateResponse,
+)
+async def resume_account_queue(account_id: int, request: Request) -> QueueStateResponse:
+    """Resume one account's paused queue."""
+
+    service = _service(request)
+
+    async def operation() -> QueueState:
+        connected = await _telegram_connected(request, account_id)
+        return await service.resume(
+            telegram_connected=connected,
+            account_id=account_id,
+        )
+
+    state = await _run(operation())
+    _notify_worker(request)
+    return _state_response(state)
+
+
+@router.post(
+    "/accounts/{account_id}/queue/stop",
+    response_model=QueueStateResponse,
+)
+async def stop_account_queue(account_id: int, request: Request) -> QueueStateResponse:
+    """Stop one account's active queue."""
+
+    service = _service(request)
+    state = await _run(service.stop(account_id=account_id))
+    _notify_worker(request)
+    return _state_response(state)
+
+
+@router.post(
+    "/accounts/{account_id}/queue/items/{item_id}/retry",
+    response_model=QueueStateResponse,
+)
+async def retry_account_item(
+    account_id: int,
+    item_id: int,
+    request: Request,
+) -> QueueStateResponse:
+    """Return one item of the account's queue to pending."""
+
+    service = _service(request)
+    state = await _run(service.retry_item(item_id, account_id=account_id))
+    _notify_worker(request)
+    return _state_response(state)
+
+
+@router.delete(
+    "/accounts/{account_id}/queue/items/{item_id}",
+    response_model=QueueStateResponse,
+)
+async def remove_account_item(
+    account_id: int,
+    item_id: int,
+    request: Request,
+) -> QueueStateResponse:
+    """Remove one item from the account's queue."""
+
+    service = _service(request)
+    state = await _run(service.remove_item(item_id, account_id=account_id))
+    _notify_worker(request)
+    return _state_response(state)
+
+
+@router.post(
+    "/accounts/{account_id}/queue/clear-completed",
+    response_model=ClearCompletedResponse,
+)
+async def clear_account_completed(
+    account_id: int,
+    request: Request,
+) -> ClearCompletedResponse:
+    """Remove finished items from one account's queue."""
+
+    service = _service(request)
+    result = await _run(service.clear_completed(account_id=account_id))
+    _notify_worker(request)
+    return ClearCompletedResponse(
+        removed=result.removed,
+        state=_state_response(result.state),
+    )
+
+
+@router.get(
+    "/accounts/{account_id}/history",
+    response_model=HistoryListResponse,
+)
+async def list_account_history(
+    account_id: int,
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    query: str | None = Query(default=None, max_length=120),
+    event_type: str | None = Query(default=None, max_length=64),
+) -> HistoryListResponse:
+    """Return one account's newest-first safe activity history."""
+
+    service = _service(request)
+    page = await _run(
+        service.list_history(
+            account_id=account_id,
+            limit=limit,
+            offset=offset,
+            query=query,
+            event_type=event_type,
+        )
+    )
+    return _history_response(page)
+
+
+@router.post(
+    "/accounts/{account_id}/history/export",
+    response_model=ExportFileResponse,
+)
+async def export_account_history(
+    account_id: int,
+    payload: HistoryExportRequest,
+    request: Request,
+) -> ExportFileResponse:
+    """Build one account's safe history CSV after confirmation."""
+
+    service = _service(request)
+    export = await _run(
+        service.export_history_csv(
+            account_id=account_id,
+            confirmed=payload.confirmed,
+            query=payload.query,
+            event_type=payload.event_type,
+        )
+    )
+    return _export_response(export)
+
+
+@router.post(
+    "/accounts/{account_id}/queue/export",
+    response_model=ExportFileResponse,
+)
+async def export_account_queue(
+    account_id: int,
+    payload: QueueExportRequest,
+    request: Request,
+) -> ExportFileResponse:
+    """Build one account's queue results CSV after confirmation."""
+
+    service = _service(request)
+    export = await _run(
+        service.export_queue_csv(
+            account_id=account_id,
+            confirmed=payload.confirmed,
+        )
+    )
     return _export_response(export)

@@ -1,7 +1,7 @@
-# Backend Guide (Milestones 2–9)
+# Backend Guide (Milestones 2–9 + V2 Phase 2A/2B/2C)
 
-**Status:** Milestone 9 complete
-**Current scope:** Local FastAPI server, per-launch token authentication, configuration, logging, SQLite, Alembic migrations, pre-migration backups, encrypted Telethon personal-account authentication, Telegram link parsing, a persistent queue with lifecycle controls and history, a sequential Telethon joining engine with explicit start confirmation, membership verification, `FloodWait` scheduling, and crash/shutdown recovery, dashboard analytics, history search, validated app settings, confirmed CSV exports, and the PyInstaller one-directory backend bundle used by the Windows installer.
+**Status:** V2 Phase 2A + Phase 2B + Phase 2C complete (schema/migration, multi-account authentication, and account-scoped links, queues, history, dashboard, and worker backend)
+**Current scope:** Local FastAPI server, per-launch token authentication, configuration, logging, SQLite, Alembic migrations, pre-migration backups, encrypted Telethon personal-account authentication, Telegram link parsing, a persistent queue with lifecycle controls and history, a sequential Telethon joining engine with explicit start confirmation, membership verification, `FloodWait` scheduling, and crash/shutdown recovery, dashboard analytics, history search, validated app settings, confirmed CSV exports, and the PyInstaller one-directory backend bundle used by the Windows installer. V2 Phase 2A adds the account-ownership schema foundation: multi-account records, per-account settings and collected links, account attribution for queues/history, a V1→V2 backfill, and a pinned pre-V2 backup/recovery path. V2 Phase 2B adds application-level encrypted Telegram API credentials, isolated per-account encrypted session files, a multi-account lifecycle API (list, add, verify, disconnect, soft-remove), per-account `connection_status`, and legacy read-only account protection. V2 Phase 2C adds the account-scoped collected-link library (extraction, validation, overrides, soft removal, main-process copy), intelligent batch queue preview/add, account-scoped queue/history/dashboard/exports, V1-compatible route scoping, and multi-account worker client switching. V1 `/telegram/*` endpoints remain compatible and act on the primary real account. V2 desktop UI pages and IPC/preload integration are implemented in the next slice.
 
 The backend joins public groups/channels and private invitation links through one in-process worker that uses the saved Telethon session. The queue never starts automatically on launch, and every start requires explicit confirmation. Theme and notification preferences are stored locally, and CSV exports are built only after explicit confirmation (queue export includes plaintext invitation links by design).
 
@@ -27,33 +27,40 @@ backend/
 │   ├── api/
 │   │   ├── deps.py                 require_local_token, get_db_session
 │   │   ├── routes.py               /api/v1/health, /api/v1/system/shutdown; includes all feature routers
-│   │   ├── telegram_routes.py      /api/v1/telegram/* endpoints
-│   │   ├── queue_routes.py         /api/v1/queue/*, /history, and export endpoints
-│   │   ├── dashboard_routes.py     GET /api/v1/dashboard analytics
+│   │   ├── telegram_routes.py      /api/v1/telegram/* V1-compatible endpoints + /telegram/credentials
+│   │   ├── accounts_routes.py      /api/v1/accounts/* multi-account lifecycle and sign-in endpoints
+│   │   ├── account_resolution.py   V1-compatible route owner resolution (primary/legacy/unscoped)
+│   │   ├── links_routes.py         /api/v1/accounts/{account_id}/links/* collected-link endpoints
+│   │   ├── queue_routes.py         V1 /queue, /history, exports + account-scoped queue/batch/history/export endpoints
+│   │   ├── dashboard_routes.py     V1 /dashboard + account-scoped dashboard analytics
 │   │   └── settings_routes.py      GET/PUT /api/v1/settings preferences
 │   ├── models/                     SQLAlchemy ORM models and enum values
-│   ├── schemas/                    Pydantic request/response models (telegram.py, queue.py, dashboard.py, settings.py)
+│   ├── schemas/                    Pydantic request/response models (telegram.py, links.py, queue.py, dashboard.py, settings.py)
 │   ├── services/
+│   │   ├── account_scope.py        Account ownership and legacy read-only guards
 │   │   ├── security_service.py     Constant-time token comparison, token generation
 │   │   ├── backup_service.py       SQLite online backup and rotation
 │   │   ├── migration_service.py    Alembic upgrade runner with pre-migration backup
 │   │   ├── session_crypto.py       DPAPI-wrapped key, AES-256-GCM sealed files and SecretCipher
 │   │   ├── telegram_storage.py     Encrypted session and API-credential stores
-│   │   ├── telegram_auth_service.py Telethon sign-in flow, error mapping, account persistence
-│   │   ├── link_parser.py          Pure link normalization, validation, masking, batch splitting
-│   │   ├── queue_service.py        Persistent queue lifecycle, worker claims/outcomes, fingerprints, history, analytics/exports
+│   │   ├── telegram_auth_service.py Telethon multi-account sign-in, app credentials, per-account sessions, error mapping
+│   │   ├── link_parser.py          Pure link normalization, validation, extraction, masking, batch splitting
+│   │   ├── link_keys.py            Shared fingerprint key guard, keyed link fingerprints, invite AAD purpose
+│   │   ├── collected_link_service.py Account-scoped collected-link library, validation, overrides, copy
+│   │   ├── queue_service.py        Scoped queue lifecycle, collection batches, worker claims/outcomes, history, analytics/exports
 │   │   ├── csv_export.py           CSV builder with formula-injection guarding and filename timestamps
 │   │   └── settings_service.py     Validated app preferences stored as JSON in app_settings
 │   ├── telegram/
-│   │   └── join_engine.py          Public/private join flows, membership verification, safe error mapping
+│   │   └── join_engine.py          Public/private join and read-only inspection flows, membership verification, safe error mapping
 │   └── workers/
-│       └── queue_worker.py         Single in-process worker: Telethon client lifecycle, pause/stop/shutdown
+│       └── queue_worker.py         Single in-process worker: per-account Telethon client switching, pause/stop/shutdown
 ├── migrations/
 │   ├── env.py                      Alembic environment
 │   ├── script.py.mako              Revision template
 │   └── versions/
 │       └── 0001_initial_schema.py  Initial schema (already contains queue and activity tables)
-└── tests/                          Automated tests (211 tests)
+│       └── 0002_v2_account_ownership.py  V2 account ownership, collected links, and V1 data backfill
+└── tests/                          Automated tests (241 tests)
 ```
 
 ## 2. Configuration
@@ -123,7 +130,18 @@ Every request requires the header `X-TeleJoin-Token: <token>`. Missing or wrong 
 | `POST` | `/api/v1/telegram/auth/verify-code` | Submit the login code | `200` `{status:"connected"|"password_required", account}` |
 | `POST` | `/api/v1/telegram/auth/verify-password` | Submit the two-step verification password | `200` `{status:"connected", account}` |
 | `POST` | `/api/v1/telegram/auth/cancel` | Discard the pending login and disconnect its client | `200` `{"status":"cancelled"}` |
-| `POST` | `/api/v1/telegram/logout` | Revoke the Telegram session and clear local account state | `200` `{"status":"disconnected"}` |
+| `POST` | `/api/v1/telegram/logout` | Revoke the primary account session (V1-compatible; row/data retained) | `200` `{"status":"disconnected"}` |
+| `GET` | `/api/v1/telegram/credentials` | Whether app-level Telegram API credentials are configured (never returns secrets) | `200` `{configured}` |
+| `PUT` | `/api/v1/telegram/credentials` | Validate and encrypt app-level `api_id` + `api_hash` | `200` `{configured:true}` |
+| `DELETE` | `/api/v1/telegram/credentials` | Delete app credentials when no saved account needs them | `200` `{configured:false}`; `409 credentials_in_use` |
+| `GET` | `/api/v1/accounts` | List non-removed accounts (including read-only `Legacy V1 data`) | `200` `{accounts:[...]}` |
+| `POST` | `/api/v1/accounts/auth/start` | Start sign-in using saved app credentials for a new or existing account | `202` login challenge with optional `target_account_id` |
+| `POST` | `/api/v1/accounts/auth/verify-code` | Submit code for the pending account sign-in | `200` `{status, account}` with account id/status |
+| `POST` | `/api/v1/accounts/auth/verify-password` | Submit 2FA password for the pending account sign-in | `200` `{status, account}` |
+| `POST` | `/api/v1/accounts/auth/cancel` | Discard pending account sign-in | `200` `{"status":"cancelled"}` |
+| `POST` | `/api/v1/accounts/{id}/verify` | Reconnect this account session with Telegram | `200` `{account}` |
+| `POST` | `/api/v1/accounts/{id}/disconnect` | Revoke/delete this account session, retaining account row/data | `200` `{account}` |
+| `DELETE` | `/api/v1/accounts/{id}` | Soft-remove account: revoke/delete session, set `removed_at`, retain owned data | `200` `{account}` |
 
 Telegram errors use one structured shape for every endpoint:
 
@@ -150,7 +168,7 @@ Example health response:
   "uptime_seconds": 12.345,
   "database": {
     "status": "ok",
-    "schema_revision": "0001_initial"
+    "schema_revision": "0002_v2_account_ownership"
   }
 }
 ```
@@ -212,7 +230,7 @@ Each entry has `index`, `raw_display` (masked and truncated to 120 chars), `stat
 
 ### Queue lifecycle
 
-- There is one local queue (created on first add, named `Join queue`). Items are processed in `position` order; every new item starts as `pending`.
+- V2 Phase 2C stores one queue per account (`queues.account_id`) and scopes all queue reads, mutations, history, dashboard stats, and exports to that owner. V1 `/queue` routes remain compatible by resolving an owner: the lowest-id non-removed real `telegram` account is the primary; if the primary has no queue yet and an unscoped pre-account queue exists, V1 keeps using that unscoped queue; otherwise V1 falls back to the active legacy owner or `None`. A queue is created on first add for the resolved account, named `Join queue`; items are processed in `position` order and every new item starts as `pending`.
 - `start` requires explicit confirmation (`confirmed: true`), a connected Telegram account, and at least one `pending` or rate-limited item; it moves the queue to `running` and records `started_at`. Without confirmation it returns `400 confirmation_required` before checking Telegram or starting any worker. The worker contacts Telegram only after a confirmed start.
 - `pause` moves `running` → `paused`; `resume` moves `paused` → `running`; `stop` moves `running`/`paused` → `stopped` (pending links are retained). Pause and Stop are cooperative: an in-flight Telegram call is allowed to finish and its outcome is saved before the worker stops before the next item.
 - Removing the last item completes an empty queue: `running`/`paused`/`stopped` become `completed`, and `completed` becomes `idle`.
@@ -222,37 +240,91 @@ Each entry has `index`, `raw_display` (masked and truncated to 120 chars), `stat
 
 ### Joining engine and worker (Milestone 6)
 
-- **Worker lifecycle:** `create_app()` creates one `QueueWorker` per backend process in the lifespan and starts its asyncio task. The worker asks `QueueService.worker_next()` for the next step; only a `running` queue yields work. On `start`, `resume`, `retry`, link changes, and item removal, routes call `worker.notify()` to wake the loop.
-- **Single Telethon client:** The worker opens one Telethon client from the encrypted session and stored credentials (`TelegramAuthService.open_background_client()`, using the same fake-injectable client factory as sign-in) and reuses it for sequential items. It disconnects when the queue becomes idle, completes, pauses, stops, or the worker shuts down. No parallel joins are performed.
-- **Sequential claims:** `worker_next()` selects the earliest item by `position, id` among `pending` and `rate_limited`. A rate-limited item holds later items until its `retry_at` is due; the worker waits (capped by the internal wait loop) and starts it before later items. Claiming increments `attempt_count`, sets `processing`, and clears previous errors/retry time. If shutdown arrives after a claim but before any Telegram call starts, `release_claim()` returns the item to `pending` and restores the attempt count without recording history.
+- **Worker lifecycle:** `create_app()` creates one `QueueWorker` per backend process in the lifespan and starts its asyncio task. The worker asks `QueueService.worker_next()` for the next step; only `running` queues yield work, scanned in queue id order. On `start`, `resume`, `retry`, batch add, link changes, and item removal, routes call `worker.notify()` to wake the loop.
+- **Per-account Telethon client:** Each claim carries the queue's `account_id`. The worker opens a Telethon client for that account through `TelegramAuthService.open_background_client(account_id)` (using the same fake-injectable client factory as sign-in) and reuses it for sequential items of the same account. When the next claim belongs to a different account it disconnects the previous client before opening the new one; `None` still resolves the V1 primary real account. It disconnects when all queues are idle or complete, an unscoped queue pauses/stops, or the worker shuts down. No parallel joins are performed.
+- **Sequential claims:** `worker_next()` scans running queues in id order and selects each queue's earliest item by `position, id` among `pending` and `rate_limited`. A rate-limited item holds later items of that queue until its `retry_at` is due, but does not block another account's ready queue: the worker records this queue as a wait candidate and continues scanning. Claiming increments `attempt_count`, sets `processing`, and clears previous errors/retry time. If shutdown arrives after a claim but before any Telegram call starts, `release_claim()` returns the item to `pending` and restores the attempt count without recording history.
 - **Public links:** resolves the username with `get_entity`, rejects users and unresolvable names (`invalid`), checks current membership with `GetParticipantRequest` (channels) or `GetFullChatRequest` (basic chats) first, and reports `already_joined` without calling `JoinChannelRequest` when already a participant. Basic groups cannot be joined by public username and fail with `unsupported_chat`. A `ChatInviteJoinResultWebView` response becomes `approval_required` (`webview_required`). Membership is re-verified after the join request; `joined` is recorded only if verification succeeds, otherwise the item becomes `failed` with `membership_unconfirmed` so a retry checks membership first.
 - **Private invites:** the invite URL is decrypted in memory only and never logged or returned. `CheckChatInviteRequest` returns `already_joined` for `ChatInviteAlready`, an error mapped to `invalid`/`expired` where appropriate, or `ChatInvite`/`ChatInvitePeek`. `ImportChatInviteRequest` is then sent: `InviteRequestSentError` or an invite marked `request_needed` (unless membership is verified) becomes `approval_required`; a WebView response becomes `approval_required` (`webview_required`); otherwise membership is verified before `joined`. If Telegram accepts the import but membership cannot yet be confirmed, the item fails with `membership_unconfirmed`, and a later retry first inspects the invite again so a successful join becomes `already_joined`.
 - **Rate limits:** a Telethon `FloodWaitError` stores `status = rate_limited`, `error_code = flood_wait`, and `retry_at = now + seconds` (at least one second). It is returned to processing only when the queue is running and the retry time is due; attempts are counted each time an item is claimed.
-- **Fatal auth failures:** session revoked/expired/invalid, missing auth key, session conflict, and unavailable account errors set the item to `failed` with a safe code (`session_revoked`, `session_conflict`, `account_unavailable`), pause the queue with a `queue_paused` event (`details.reason`), mark the Telegram account unauthorized, disconnect the client, and leave later items untouched. If the client cannot be opened because the session is rejected, the claimed item is recorded as failed and the queue is paused the same way. The user must reconnect the account and resume manually.
-- **Connection failures opening the client:** a transport failure (`network_error`) records the claimed item failed and pauses the queue without marking the saved account unauthorized. Missing credentials/session or unreadable encrypted storage records a safe error and pauses; storage-related failures invalidate the account so the user signs in again.
+- **Fatal auth failures:** session revoked/expired/invalid, missing auth key, session conflict, and unavailable account errors set the item to `failed` with a safe code (`session_revoked`, `session_conflict`, `account_unavailable`), pause the claiming account's queue with a `queue_paused` event (`details.reason`), mark only that claiming account unauthorized (`connection_status = attention`), disconnect its client, and leave later items untouched. Other running account queues can still be processed. If the client cannot be opened because the session is rejected, the claimed item is recorded as failed and that account's queue is paused the same way. The user must reconnect the account and resume manually.
+- **Connection failures opening the client:** a transport failure (`network_error`) records the claimed item failed and pauses the claiming queue without marking the saved account unauthorized. Missing credentials/session or unreadable encrypted storage records a safe error and pauses; storage-related failures invalidate only the claiming account so the user signs in again.
 - **Safe mapping:** Telegram `RPCError`/unknown exceptions become `failed`/`telegram_error` with generic messages; timeouts and socket errors become `network_error`; raw API text, invite hashes, and session material are never placed in item messages or history.
 - **Shutdown order:** the lifespan calls `queue_worker.shutdown()` first (stop claiming, wait for the active Telegram call up to a bounded timeout, persist its outcome, disconnect the client), then `queue_service.shutdown()` (marks a running queue `paused` and records `queue_paused_on_shutdown`), then `TelegramAuthService.shutdown()`, then `PRAGMA wal_checkpoint(TRUNCATE)` and engine disposal. Each active call's outcome is committed before the client disconnects, so an active join is not lost; after restart the queue is paused and any recovered `processing` item is pending and re-checks membership before joining again.
 - **Crash recovery:** `recover_interrupted()` (run before the worker starts) turns any `processing` item back into `pending` and moves a `running` queue to `paused`, recording `item_recovered` / `queue_recovered` events. No queue auto-starts on launch.
 
 ### History
 
-History returns `activity_logs` rows newest-first with `id`, `event_type`, `queue_id`, `queue_item_id`, `message`, optional JSON `details`, and `created_at`. Recorded event types include `links_added`, `queue_started`, `queue_paused`, `queue_resumed`, `queue_stopped`, `item_retried`, `item_removed`, `completed_cleared`, `item_recovered`, `queue_recovered`, `queue_paused_on_shutdown`, `item_joined`, `item_already_joined`, `item_approval_required`, `item_invalid`, `item_expired`, `item_failed`, `item_rate_limited`, and `queue_completed`. Optional `query` text matches event messages, event types, and detail JSON case-insensitively (with `%` and `_` escaped as literals); `event_type` filters by exact event type. Both filters are also accepted by history export.
+History returns `activity_logs` rows newest-first with `id`, `event_type`, `queue_id`, `queue_item_id`, optional `account_id`, `message`, optional JSON `details`, and `created_at`. Account-scoped history routes return only rows owned by that account (`activity_logs.account_id = account_id`); V1 `/history` returns rows for the resolved V1 owner (or unscoped rows when no account owns them). Recorded event types include `links_added`, `link_validated`, `link_override`, `link_removed`, `queue_started`, `queue_paused`, `queue_resumed`, `queue_stopped`, `item_retried`, `item_removed`, `completed_cleared`, `item_recovered`, `queue_recovered`, `queue_paused_on_shutdown`, `item_joined`, `item_already_joined`, `item_approval_required`, `item_invalid`, `item_expired`, `item_failed`, `item_rate_limited`, and `queue_completed`. Optional `query` text matches event messages, event types, and detail JSON case-insensitively (with `%` and `_` escaped as literals); `event_type` filters by exact event type. Both filters are also accepted by history export.
 
 ### Dashboard, settings, and export API (Milestone 7)
 
 | Method | Path | Purpose | Success |
 |---|---|---|---|
-| `GET` | `/api/v1/dashboard` | Queue and activity analytics summary | `200` `DashboardResponse` |
+| `GET` | `/api/v1/dashboard` | Queue and activity analytics summary for the resolved V1 owner | `200` `DashboardResponse` |
+| `GET` | `/api/v1/accounts/{account_id}/dashboard` | Queue and activity analytics summary for one account | `200` `DashboardResponse` |
 | `GET` | `/api/v1/settings` | Read local preferences (defaults if missing or invalid) | `200` `AppSettingsPayload` |
 | `PUT` | `/api/v1/settings` | Validate and persist complete preferences | `200` `AppSettingsPayload` |
-| `POST` | `/api/v1/history/export` | Build filtered history CSV (`confirmed: true` required) | `200` `ExportFileResponse` |
-| `POST` | `/api/v1/queue/export` | Build queue CSV with plaintext links (`confirmed: true` required) | `200` `ExportFileResponse` |
+| `POST` | `/api/v1/history/export` | Build filtered history CSV (`confirmed: true` required) for the resolved V1 owner | `200` `ExportFileResponse` |
+| `POST` | `/api/v1/queue/export` | Build queue CSV with plaintext links (`confirmed: true` required) for the resolved V1 owner | `200` `ExportFileResponse` |
+| `POST` | `/api/v1/accounts/{account_id}/history/export` | Build one account's filtered history CSV (`confirmed: true` required) | `200` `ExportFileResponse` |
+| `POST` | `/api/v1/accounts/{account_id}/queue/export` | Build one account's queue CSV with plaintext links (`confirmed: true` required) | `200` `ExportFileResponse` |
 
-- **Dashboard analytics:** `queue` (nullable), `counts` (all nine item statuses), `total`, `finished` (terminal statuses), `successful` (`joined + already_joined`), `success_rate` (rounded percentage where the denominator is `successful + approval_required + invalid + expired + failed`; pending/processing/rate-limited are excluded; `null` when there are no outcomes), `needs_attention` (`failed + rate_limited + invalid + expired`), `pending`, `processed_last_7_days` and `joined_last_7_days` (items with `processed_at` in the last 7 days), `history_total`, `events_last_7_days`, `last_activity_at`, and `recent_events` (newest 5 safe history events). Responses use the same structured error shape; missing services return `503 backend_unavailable`.
+- **Dashboard analytics:** `queue` (nullable), `counts` (all nine item statuses), `total`, `finished` (terminal statuses), `successful` (`joined + already_joined`), `success_rate` (rounded percentage where the denominator is `successful + approval_required + invalid + expired + failed`; pending/processing/rate-limited are excluded; `null` when there are no outcomes), `needs_attention` (`failed + rate_limited + invalid + expired`), `pending`, `processed_last_7_days` and `joined_last_7_days` (items with `processed_at` in the last 7 days), `history_total`, `events_last_7_days`, `last_activity_at`, and `recent_events` (newest 5 safe history events). Account-scoped dashboard routes compute every field from that account's queue and `activity_logs` only; V1 `/dashboard` uses the resolved V1 owner. Responses use the same structured error shape; missing services return `503 backend_unavailable`.
 - **Settings:** `AppSettingsPayload` forbids unknown fields and uses strict booleans: `theme` in `system`/`dark`/`light` (default `system`), `notifications_enabled`, `notify_on_complete`, and `notify_on_attention` (all default `true`). One JSON row is stored under key `app_preferences` in the existing `app_settings` table; missing, invalid, or legacy rows fall back to defaults. No schema migration is required.
 - **CSV export responses:** `ExportFileResponse` has `filename`, `content`, `row_count`, `truncated`, and `includes_plaintext_invites`. Filenames use `telejoin-history-YYYYMMDD-HHMMSS.csv` or `telejoin-queue-YYYYMMDD-HHMMSS.csv` (UTC). Both exports are capped at 10,000 rows and set `truncated: true` when more rows exist. Cells starting with `=`, `+`, `-`, `@`, tab, or carriage return are prefixed with `'` to guard against spreadsheet formulas. `HistoryExportRequest` (`extra="forbid"`) accepts `confirmed` (strict boolean, default `false`), optional `query` (≤120 chars), and optional `event_type` (≤64 chars); `QueueExportRequest` accepts only `confirmed` (strict boolean, default `false`). Without `confirmed: true` both endpoints return `400 confirmation_required`.
 - **History export:** columns `id, created_at, event_type, queue_id, queue_item_id, message, details`; newest first; applies the same search filters as history listing; never contains invite secrets.
-- **Queue export:** columns `position, link_type, link, public_username, community_id, community_username, community_title, status, error_code, error_message, retry_at, attempt_count, created_at, updated_at, processed_at`; ordered by `position, id`. For public links `link` is the canonical URL; for private invites `link` is the decrypted invitation URL by design, so files must be handled as sensitive. `includes_plaintext_invites` is `true` when the queue contained at least one private invite (missing or undecryptable ciphertext returns `storage_error`). The backend returns content only; Electron main owns the save dialog and writes the file.
+- **Queue export:** columns `position, link_type, link, public_username, community_id, community_username, community_title, status, error_code, error_message, retry_at, attempt_count, created_at, updated_at, processed_at`; ordered by `position, id`. Account-scoped exports include only that account's items/history; V1 export routes use the resolved V1 owner. For public links `link` is the canonical URL; for private invites `link` is the decrypted invitation URL by design, so files must be handled as sensitive. `includes_plaintext_invites` is `true` when the queue contained at least one private invite (missing or undecryptable ciphertext returns `storage_error`). The backend returns content only; Electron main owns the save dialog and writes the file.
+
+## 4c. Account-scoped links, batch queue, and V2 API (Phase 2C)
+
+All V2 data routes live under `/api/v1/accounts/{account_id}` and enforce ownership in the service layer through `account_scope.require_account`. Unknown or soft-removed accounts return `404 account_not_found`; a hidden `legacy_v1` account may be read and exported, but every mutation returns `409 legacy_account_read_only`. Cross-account link/item IDs are treated as not owned (`404 link_not_found` or `item_not_found`) rather than leaking existence.
+
+### Collected-link library endpoints
+
+| Method | Path | Purpose | Success |
+|---|---|---|---|
+| `GET` | `/api/v1/accounts/{id}/links` | List owned, non-removed links (optional `status`, `access_requirement`, `search`, `include_removed`, `limit` 1–500, `offset`) | `200` `{links,total,limit,offset,counts}` |
+| `POST` | `/api/v1/accounts/{id}/links/extract` | Extract and review Telegram links from arbitrary pasted text without writing | `200` `{entries,summary}` |
+| `POST` | `/api/v1/accounts/{id}/links` | Extract and add ready links to the account's library | `200` `{entries,summary}` |
+| `GET` | `/api/v1/accounts/{id}/links/{link_id}` | Get one owned link | `200` `{link}` |
+| `POST` | `/api/v1/accounts/{id}/links/{link_id}/validate` | Inspect the link against Telegram using that account's session without joining | `200` `{link}` |
+| `PUT` | `/api/v1/accounts/{id}/links/{link_id}/override` | Set or clear a manual status override (`status`, optional `note` ≤500 chars) | `200` `{link}` |
+| `DELETE` | `/api/v1/accounts/{id}/links/{link_id}` | Soft-remove the link (sets `removed_at`, keeps queue/history references) | `200` `{link}` |
+| `POST` | `/api/v1/accounts/{id}/links/{link_id}/copy` | Resolve the plaintext URL for main-process clipboard copy | `200` `{link_id,link_type,url}` |
+
+- **Extraction:** request body `{"text": "..."}` (1–120,000 chars, `extra="forbid"`). `link_parser.extract_links` finds Telegram-looking links inside surrounding message text, ignores non-Telegram URLs, and preserves invalid Telegram-looking candidates so each gets a safe `invalid` review entry with `error_code`/`error_message`. Review entries expose `index`, `status` (`ready`/`added`/`duplicate_library`/`duplicate_batch`/`invalid`), `link_id` when added, `link_type`, `display`, `raw_display`, `public_username`, `normalized_url`, and error fields. Private invites are masked (`t.me/+••••<last4>`); raw invite hashes never appear in responses, logs, or history details.
+- **Persistence and re-add:** adding stores public links with exact `original_url` plus canonical `normalized_url`; private invites store only `invite_url_encrypted` (AES-256-GCM, purpose `queue-invite-url`) and no plaintext original/normalized URL. Fingerprints use the shared DPAPI-keyed HMAC (`link_keys.get_fingerprint_key`; purpose `TeleJoinManager|v1|fingerprint|`). Re-adding a soft-removed link reuses the same row/fingerprint and resets validation, metadata, and manual overrides to `pending_validation`/`unknown`.
+- **Link record:** includes `display`, visibility `status`, `effective_status` (`manual_override_status` when set, otherwise `status`), `access_requirement` (`direct`/`approval_required`/`unknown`), `community_*`, `validation_evidence_code`/`message`, `last_validated_at`, manual override fields, `added_at`, `updated_at`, and `removed_at`. Statuses are `pending_validation`, `active`, `expired`, `invalid`, `joined`, `already_member`, `approval_pending`, `failed`, `rate_limited`. `GET /links?status=` filters by effective status; `counts` reports visible non-removed links by effective status.
+- **Validation:** opens a short-lived background client for the owning account only, runs read-only `inspect_public_link` or `inspect_private_invite`, stores community/access/evidence fields, and audits `link_validated`. It never joins or sends a join request. Fatal Telegram auth errors store `failed` evidence (for example `session_revoked`) and mark only that account `is_authorized=0`/`connection_status=attention`; later validation requires reconnect (`409 not_connected`). Missing/unconnected accounts fail with `409 not_connected` before contacting Telegram.
+- **Manual override:** accepts any collected-link status or `null` to clear; `effective_status` drives library filtering and batch eligibility, while the underlying validation `status` is preserved for audit. Invalid statuses return `400 invalid_status`; overlong notes return `400 note_too_long`.
+- **Copy:** returns the canonical public URL or decrypted private invite URL to the authenticated main process only (renderer never receives private URLs). Soft-removed/unowned links return `404 link_not_found`. If a private invite cannot be decrypted (for example a missing key), copy fails `500 storage_error` and never creates a new key.
+- **Missing key:** the shared `get_fingerprint_key` guard is used for link writes/reads and validation, and no operation regenerates `config\session.key` over existing encrypted links, queue items, credentials, or session files.
+
+### Intelligent batch queue endpoints
+
+| Method | Path | Purpose | Success |
+|---|---|---|---|
+| `GET` | `/api/v1/accounts/{id}/queue` | One account's queue, ordered items, counts, total | `200` `QueueStateResponse` |
+| `POST` | `/api/v1/accounts/{id}/queue/batch/preview` | Classify selected owned collected links without writing | `200` `{entries,summary}` |
+| `POST` | `/api/v1/accounts/{id}/queue/batch` | Add eligible selected links in one batch and notify the worker | `200` `{entries,summary,queue}` |
+| `POST` | `/api/v1/accounts/{id}/queue/start` | Start this account's queue after confirmation and that account's own auth check | `200` `QueueStateResponse` |
+| `POST` | `/api/v1/accounts/{id}/queue/pause` | Pause this account's running queue | `200` `QueueStateResponse` |
+| `POST` | `/api/v1/accounts/{id}/queue/resume` | Resume this account's paused queue (same account auth check) | `200` `QueueStateResponse` |
+| `POST` | `/api/v1/accounts/{id}/queue/stop` | Stop this account's active queue | `200` `QueueStateResponse` |
+| `POST` | `/api/v1/accounts/{id}/queue/items/{item_id}/retry` | Retry one owned queue item | `200` `QueueStateResponse` |
+| `DELETE` | `/api/v1/accounts/{id}/queue/items/{item_id}` | Remove one owned non-processing item | `200` `QueueStateResponse` |
+| `POST` | `/api/v1/accounts/{id}/queue/clear-completed` | Clear finished items of this account's queue | `200` `{removed,state}` |
+| `GET` | `/api/v1/accounts/{id}/history` | This account's newest-first safe activity (`limit` 1–200, `offset`, `query`, `event_type`) | `200` `{events,total,limit,offset}` |
+| `POST` | `/api/v1/accounts/{id}/queue/export` | This account's queue CSV (`confirmed: true` required) | `200` `ExportFileResponse` |
+| `POST` | `/api/v1/accounts/{id}/history/export` | This account's filtered history CSV (`confirmed: true` required) | `200` `ExportFileResponse` |
+
+- **Batch request:** `{"link_ids": [1, 2, ...]}` with 1–5000 IDs (`extra="forbid"`). IDs are evaluated in request order; repeated IDs are preserved in the result and later occurrences are classified as duplicates.
+- **Outcomes:** `eligible` and `approval_required` (flagged but eligible) are the only outcomes added to the queue. Skipped outcomes are `needs_validation` (`pending_validation` or unknown effective status), `already_member`, `invalid`, `expired`, `unavailable` (`failed`/`rate_limited`), `already_queued` (`approval_pending`/`joined`), `duplicate_queue` (already present in this account's queue), `duplicate_batch` (same fingerprint earlier in the same request), and `missing` (unknown, removed, or owned by another account). Precedence: a fingerprint already seen earlier in the request is always `duplicate_batch`, even if it is also already queued; the first occurrence already queued is `duplicate_queue`.
+- **Summary:** `total`, `eligible`, `added`, `approval_required`, `already_member`, `invalid`, `expired`, `unavailable`, `needs_validation`, `duplicate_batch`, `duplicate_queue`, `missing`, `already_queued`. Preview has `added: 0`; batch add sets `added: true` on each added entry and returns the resulting account queue.
+- **Persistence:** queued items copy account link data into snapshot columns (`collected_link_id`, `link_type`, `normalized_url`/`public_username` or encrypted `invite_url_encrypted`, fingerprint, `batch_number`, `batch_position`, sequential `position`). Batch numbers increment per queue; private invite ciphertext is copied encrypted and responses remain masked. Completed/preview entries do not create queue rows.
+- **Audit:** a successful batch add records a `links_added` event scoped to the account with batch number, outcome counts (including `needs_validation`/`missing`), added item IDs, and added link IDs. Queue lifecycle, item outcomes, link validation/override/removal, and exports/errors follow the shared structured error shape.
+- **Ownership errors:** on account-scoped routes, unknown/removed accounts return `404 account_not_found`; legacy accounts are readable/exportable but mutations return `409 legacy_account_read_only`; cross-account queue item mutations return `404 item_not_found`; cross-account/removed link IDs in a batch are classified `missing`.
+- **V1-compatible routes:** `/queue`, `/queue/links*`, `/queue/start|pause|resume|stop`, `/queue/items/*`, `/queue/clear-completed`, `/history`, `/dashboard`, `/queue/export`, and `/history/export` resolve their data owner via `resolve_v1_account_id`: (1) the lowest-id non-removed real `telegram` account; (2) if that primary has no queue and an unscoped pre-account queue exists, unscoped `None` is kept for V1 compatibility; (3) otherwise the lowest-id active `legacy_v1` account; (4) otherwise `None`. V1 start/resume checks the resolved primary account's connected state, never another account's. V1 unscoped queue items still call `open_background_client(None)`, which targets the primary real account.
 
 ## 5. Database schema
 
@@ -267,59 +339,90 @@ Connection PRAGMAs on every connection:
 | `journal_mode` | `WAL` | Better read/write concurrency for the single backend process |
 | `synchronous` | `NORMAL` | Durable enough with WAL; faster commits |
 
-### Tables (migration `0001_initial`)
+### Tables (current revision `0002_v2_account_ownership`)
+
+`0001_initial` created the V1 tables. `0002_v2_account_ownership` evolves them for multiple accounts without dropping V1 data:
 
 | Table | Purpose | Key rules |
 |---|---|---|
-| `telegram_account` | Single local Telegram account | `CHECK (id = 1)`; unique `telegram_user_id`; stores only a session file reference, never session contents |
-| `queues` | Join queue state | `status` in `idle`, `running`, `paused`, `stopped`, `completed` |
-| `queue_items` | Links waiting to be processed or completed | `status` in nine values; `link_type` in `public_username`, `private_invite`; encrypted private invite payload; unique `(queue_id, fingerprint)`; foreign key to `queues` with `ON DELETE CASCADE` |
-| `activity_logs` | Safe event history | Foreign keys to queue/item with `ON DELETE SET NULL`; must never contain secrets |
-| `app_settings` | Key/value settings as JSON text | `key` primary key |
+| `telegram_account` | Multiple local Telegram accounts (V1 row plus future V2 rows) | No single-row constraint; unique `telegram_user_id`; `account_kind` in `telegram`, `legacy_v1`; `connection_status` in `connected`, `disconnected`, `attention`, `removed`; stores only a session file reference, never session contents |
+| `account_settings` | Per-account key/value settings as JSON text | Composite primary key `(account_id, key)`; foreign key to `telegram_account` with `ON DELETE CASCADE` |
+| `collected_links` | Account-scoped collected links with separate visibility, access requirement, validation, and manual override fields | Unique `(account_id, fingerprint)`; public links keep exact `original_url` plus canonical `normalized_url`; private invites keep only `invite_url_encrypted`; foreign key to `telegram_account` with `ON DELETE CASCADE` |
+| `queues` | Join queue state attributed to an account | `account_id` foreign key to `telegram_account` with `ON DELETE SET NULL`; `status` in `idle`, `running`, `paused`, `stopped`, `completed`; multiple legacy queues remain possible, so one active queue per account is enforced by V2 services |
+| `queue_items` | Links waiting to be processed or completed | `status` in nine values; `link_type` in `public_username`, `private_invite`; encrypted private invite payload; unique `(queue_id, fingerprint)`; optional `collected_link_id` foreign key to `collected_links` (`ON DELETE SET NULL`); `batch_number` and `batch_position` reserved for queue preview; foreign key to `queues` with `ON DELETE CASCADE` |
+| `activity_logs` | Safe event history attributed to an account | `account_id` foreign key to `telegram_account` with `ON DELETE SET NULL`; foreign keys to queue/item with `ON DELETE SET NULL`; must never contain secrets |
+| `app_settings` | Application-wide key/value settings as JSON text | `key` primary key |
 | `alembic_version` | Schema revision | Managed by Alembic |
 
 Queue item statuses: `pending`, `processing`, `joined`, `already_joined`, `approval_required`, `invalid`, `expired`, `failed`, `rate_limited`.
 
+Collected-link statuses: `pending_validation`, `active`, `expired`, `invalid`, `joined`, `already_member`, `approval_pending`, `failed`, `rate_limited`. Access requirements: `direct`, `approval_required`, `unknown`.
+
 Link storage rules enforced by CHECK constraints:
 
-- `public_username` items must have `public_username` and must not have `invite_url_encrypted`.
-- `private_invite` items must have `invite_url_encrypted` and must not have `public_username`.
-- `fingerprint` is a 64-character keyed HMAC hex digest prepared by the queue service.
+- `public_username` queue items must have `public_username` and must not have `invite_url_encrypted`.
+- `private_invite` queue items must have `invite_url_encrypted` and must not have `public_username`.
+- Public collected links must have `public_username`, `original_url`, and `normalized_url`, and must not have `invite_url_encrypted`.
+- Private collected links must have `invite_url_encrypted` and must not store a plaintext `original_url` or `public_username`.
+- `fingerprint` is a 64-character keyed HMAC hex digest prepared by the queue/link service.
 
-## 5b. Telegram authentication and encrypted storage (Milestone 4)
+### V1 legacy data ownership (migration `0002_v2_account_ownership`)
 
-### Sign-in flow
+- If V1 has a `telegram_account` row, that account owns all migrated queues, queue items, collected links, and activity logs.
+- If V1 has queue/history data but no account row (for example a fresh V1 database where links were added before connecting), migration creates a non-connectable account named `Legacy V1 data` with `account_kind = legacy_v1`. All legacy rows are attributed to it and it is reserved as a read-only scope.
+- V1 queue item payloads, statuses, timestamps, errors, and invite ciphertext are copied unchanged. Each distinct fingerprint becomes one `collected_links` row linked by every corresponding queue item, so duplicate links across V1 queues are not lost.
+- V1 public canonical URLs become `original_url`/`normalized_url`; exact pasted pre-normalization text cannot be recovered because V1 did not store it. V2 links preserve exact original URLs.
+- If V1 has no data, no legacy account is created.
+- Downgrading `0002` to `0001` is refused when the database has a legacy owner or more than one account; restore the pinned pre-V2 backup instead.
 
-1. `POST /auth/start` accepts `api_id`, `api_hash`, and `phone`. Both API fields may be omitted after a previous successful sign-in; the backend then uses the saved encrypted credentials. The API hash is a Pydantic `SecretStr`.
+## 5b. Telegram authentication and encrypted storage (V2 Phase 2B)
+
+### Application-level API credentials
+
+- Telegram `api_id` and `api_hash` are configured once through `PUT /telegram/credentials` and stored only in `config\telegram_credentials.enc`. Responses return only `{"configured": bool}`; values are never returned to the renderer or written to logs.
+- `POST /accounts/auth/start` requires saved application credentials. The older `/telegram/auth/start` endpoint remains V1-compatible: it may accept inline `api_id`/`api_hash` and saves them encrypted after a successful sign-in, or reuse the saved credentials when omitted.
+- Saving new credentials discards any in-progress login so a challenge started with older credentials cannot complete and overwrite the newer ones.
+- `DELETE /telegram/credentials` is refused with `409 credentials_in_use` while any non-removed Telegram account exists (or a login is pending). Removed accounts have no session files, so credentials can be cleared after removing the last account.
+
+### Multi-account sign-in flow
+
+1. `POST /accounts/auth/start` accepts `phone` and optional `account_id` (to re-authenticate a specific existing account). Target validation rejects missing (`404 account_not_found`), legacy read-only (`409 legacy_account_read_only`), and removed (`409 account_unavailable`) accounts before contacting Telegram.
 2. The backend creates a temporary Telethon `TelegramClient` with a `StringSession`, `flood_sleep_threshold=0`, `timeout=20`, and `request_retries=2` / `connection_retries=2`, then calls `send_code_request`.
-3. The pending login (temporary client, phone, `phone_code_hash`, code type metadata) is held in memory only, guarded by an `asyncio.Lock`. Only one login can be pending.
-4. `POST /auth/verify-code` calls `sign_in(phone=..., code=..., phone_code_hash=...)`. If Telegram answers `SessionPasswordNeededError`, the endpoint returns `{"status":"password_required"}` and keeps the pending client. A wrong code keeps the pending login so the user can try again; FloodWait and other errors are returned as structured errors.
-5. `POST /auth/verify-password` calls `sign_in(password=...)` and, like a successful code verification, fetches the profile with `get_me()`, exports `client.session.save()`, encrypts the session and API credentials, updates `telegram_account`, and disconnects the temporary client.
-6. `cancel`, `logout`, a new `start`, and backend shutdown all disconnect any pending temporary client. `logout` also calls `client.log_out()` best-effort (so Telegram revokes the session), deletes `sessions\telegram.session.enc`, and removes the `telegram_account` row. Saved API credentials are kept encrypted for the next sign-in.
+3. The pending login (temporary client, phone, `phone_code_hash`, target account id, code type metadata) is held in memory only, guarded by an `asyncio.Lock`. Only one login can be pending globally.
+4. `POST /accounts/auth/verify-code` calls `sign_in(...)`. `SessionPasswordNeededError` returns `{"status":"password_required","account":null}` and keeps the pending client. Wrong codes keep the pending login so the user can retry; FloodWait and all other errors return the shared structured error shape.
+5. `POST /accounts/auth/verify-password` completes 2FA, then the backend fetches `get_me()`, exports `client.session.save()`, writes that account's encrypted session file, saves/confirms app-level credentials, and updates or creates the account row.
+6. New sign-ins without `account_id` resolve by `telegram_user_id`: an existing account (including a previously removed row) is reused rather than duplicated. A target account with a different Telegram user id fails with `409 account_mismatch`; a duplicate owner fails with `409 account_conflict`. Failed sign-ins leave the existing row/session untouched.
+7. `cancel`, `disconnect`/`logout`, account removal, a new `start`, and backend shutdown disconnect pending temporary clients. Disconnect/removal calls `client.log_out()` best-effort, deletes only that account's session file, and keeps saved app credentials encrypted.
 
-Telethon's own logger is forced to `WARNING`. The backend never logs API hashes, login codes, passwords, session strings, or full phone numbers; logs include only a masked phone such as `+14***23` and the numeric Telegram user ID.
+The legacy `/telegram/auth/*`, `/telegram/account`, `/telegram/account/verify`, and `/telegram/logout` endpoints remain for V1 compatibility and operate on the **primary real account**: the lowest-id non-removed `account_kind = telegram` row. Legacy `legacy_v1` rows are never selected by these endpoints. Legacy `/telegram/account` reports `account: null` after an explicit disconnect to match V1 behavior, while the V2 `/accounts` API still lists the disconnected row and profile.
 
-### Encryption at rest
+### Encryption at rest and session isolation
 
-- `config\session.key` holds a random 32-byte AES-256 key wrapped with Windows DPAPI (`CryptProtectData`, current-user scope). The raw key never touches disk. It is created on first successful sign-in when the first sealed file is written.
-- A missing or unreadable key is never silently replaced: decryption fails with `storage_error` (for example after a restart with `session.key` deleted, or under a different Windows user), and no new key is generated over existing encrypted files.
-- Sealed files use the format `b"TJENC1\x00"` + 12-byte random nonce + AES-256-GCM ciphertext/tag. The AAD is `b"TeleJoinManager|v1|"` + purpose, so a session file cannot be decrypted as a credentials file and vice versa.
-- `sessions\telegram.session.enc` contains the Telethon `StringSession` (purpose `telegram-session`).
-- `config\telegram_credentials.enc` contains the API ID and API hash as JSON (purpose `telegram-credentials`).
-- Writes go to a temporary file in the same folder and are atomically moved into place with `os.replace`.
-- Logout deletes the encrypted session file but keeps `session.key` and the encrypted API credentials for the next sign-in.
+- `config\session.key` holds a random 32-byte AES-256 key wrapped with Windows DPAPI (`CryptProtectData`, current-user scope). The raw key never touches disk. It is created on first sealed write.
+- A missing or unreadable key is never silently replaced: decryption fails with `storage_error`, and writes (queue items, collected links, credentials, and new sessions) refuse to create a new key when encrypted session/credential files or encrypted database links already exist.
+- Sealed files use the format `b"TJENC1\x00"` + 12-byte random nonce + AES-256-GCM ciphertext/tag with purpose-specific AAD.
+- Each account row stores its `session_file` name. The migrated/first account (`id = 1`) keeps V1's `sessions\telegram.session.enc`; additional accounts use `sessions\account-<id>.session.enc`. Names are validated to be plain `.enc` filenames (no path traversal); only the backend decrypts them.
+- `config\telegram_credentials.enc` contains the app-level API ID and API hash as encrypted JSON.
+- Writes go to a temporary file in the same folder and are atomically moved into place with `os.replace`. Disconnect/removal deletes only the affected session file, keeping `session.key`, app credentials, and other accounts' sessions.
+- Telethon's own logger is forced to `WARNING`. The backend never logs API hashes/IDs, login codes, passwords, session strings, or full phone numbers; logs include only masked phones and numeric account/user ids.
 
-### Account state
+### Account state and lifecycle
 
-`GET /account` never contacts Telegram. It reports `connected: true` only when the `telegram_account` row says `is_authorized` and the encrypted session file exists. If the session file disappeared, the row is marked unauthorized. `POST /account/verify` reconnects with the stored session, checks `is_user_authorized()`, refreshes the profile, and marks the account unauthorized on revoked/invalid sessions. `telegram_account` already had every required column, so the schema stays at revision `0001_initial` with no new migration.
+- `GET /accounts` never contacts Telegram. It lists non-removed rows ordered by id, including the read-only `legacy_v1` owner (`read_only: true`) when present. Each record exposes `id`, `account_kind`, `connection_status`, `connected`, `read_only`, masked/public profile fields, and connection timestamps; it never exposes `session_file` or secrets.
+- `connected: true` requires an active `telegram` account with `is_authorized = true` and its encrypted session file present. Listing/reading reconciles missing files by marking the row `is_authorized = false` and `connection_status = attention`; a revoked/invalid session from verify also becomes `attention`.
+- Successful login or `POST /accounts/{id}/verify` records `connection_status = connected` and `last_verified_at`. Explicit disconnect sets `disconnected` and clears `session_file`; removal sets `removed_at`, `connection_status = removed`, and hides the row from `/accounts`. Removed rows and all owned data remain in SQLite until a later account-scoped deletion feature.
+- `legacy_v1` rows are read-only: auth start, verify, disconnect, and delete return `409 legacy_account_read_only`. New sign-ins create/resolve real `telegram` accounts and never overwrite the legacy owner, even when the legacy row has `id = 1`.
+- During Phase 2B, V1 queue processing opened the primary real account via `open_background_client()`. Phase 2C carries the queue's `account_id` on each worker claim and switches the background Telethon client per account; unscoped V1 claims still resolve the primary real account.
 
 ## 6. Migrations and backups
 
-- Alembic migrations live in `backend\migrations\versions\`.
+- Alembic migrations live in `backend\migrations\versions\`: `0001_initial` (V1 schema) and `0002_v2_account_ownership` (V2 account ownership and collected-links foundation).
 - At startup, `run_migrations()` compares the database's `alembic_version` with the script head.
-- If the database exists, contains data, and is not at head, a backup is written to `<data_dir>\backups\telejoin-YYYYMMDD-HHMMSS.db` using SQLite's online backup API before upgrading.
-- Old backups are pruned to the newest `TELEJOIN_BACKUP_KEEP` files (default 5). Unrelated files in the backups folder are never deleted.
-- Migration `0001_initial` supports `downgrade()` back to an empty schema.
+- If the database exists, contains data, and is not at head, a normal backup is written to `<data_dir>\backups\telejoin-YYYYMMDD-HHMMSS.db` using SQLite's online backup API before upgrading.
+- When upgrading specifically from `0001_initial`, a second **pinned pre-V2 backup bundle** is written to `<data_dir>\backups\pre-v2\<timestamp>\`. It contains a consistent `telejoin.db` copy, recursive copies of existing encrypted files under `config\` and `sessions\`, and a `manifest.json` listing only relative file names and revision metadata. It is outside normal backup rotation and is never pruned automatically.
+- Old regular backups are pruned to the newest `TELEJOIN_BACKUP_KEEP` files (default 5). Unrelated files and the `pre-v2` directory are never deleted.
+- Migration `0001_initial` supports `downgrade()` back to an empty schema. `0002_v2_account_ownership` supports downgrade only when no legacy owner exists and there is at most one account; otherwise restore the pre-V2 backup.
+- If an upgrade fails, the failed database (plus WAL/SHM sidecars when present) is preserved as `<data_dir>\backups\failed-telejoin-YYYYMMDD-HHMMSS.db`, then the pre-migration database backup is restored automatically. Migration secrets in `config\` and `sessions\` are never modified by the migration runner.
 - A fresh database needs no backup; migrations create it directly.
 
 Developer CLI use (optional):
@@ -361,13 +464,13 @@ py -3.14 -m venv backend\.venv
 backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
 ```
 
-Run the tests (211 tests, about two minutes because process tests start the real backend):
+Run the tests (241 tests, under two minutes because process tests start the real backend):
 
 ```powershell
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-Run only fast unit tests while developing (205 tests):
+Run only fast unit tests while developing (235 tests):
 
 ```powershell
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q --ignore=backend\tests\test_run_backend.py
@@ -403,7 +506,7 @@ Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:<PORT>/api/v1/system/shutd
 
 Expected results:
 
-- Health output shows `"status": "ok"` and `"schema_revision": "0001_initial"`.
+- Health output shows `"status": "ok"` and `"schema_revision": "0002_v2_account_ownership"`.
 - The shutdown call returns `status = shutting_down`.
 - Terminal 1 logs "Backend stopped" and exits with code 0.
 - `backend\.devdata\` contains `database\telejoin.db`, `logs\backend.log`, `sessions\`, `backups\`, and `config\`. This folder is ignored by Git.
@@ -467,7 +570,7 @@ Output: `backend\build\dist\telejoin-backend\telejoin-backend.exe` plus its `_in
 - Hidden imports include `aiosqlite`, `sqlalchemy.dialects.sqlite.aiosqlite`, Uvicorn's auto-selected loop/protocol/lifespan modules, and `collect_submodules("app")`; `pytest` and `tkinter` are excluded. UPX is disabled.
 - electron-builder copies the bundle to `resources\backend\` inside the installed app (`resources\backend\telejoin-backend.exe` and `resources\backend\_internal\`). The executable is unsigned and shares the application icon.
 - `electron/backend/backend-locator.ts` resolves `process.resourcesPath\backend\telejoin-backend.exe` in packaged builds; `TELEJOIN_PYTHON`/venv resolution is used only in development.
-- The packaged backend was verified directly with the stdin handshake: ready event, authenticated health (`status = ok`, schema `0001_initial`), `/docs` 404, queue API 200, graceful shutdown 202, exit code 0, database/log creation, bundled migrations present, and no token in logs. The automated `test_run_backend.py` suite continues to exercise the development `run_backend.py` entry point.
+- The packaged backend handshake check (re-run after packaging) verifies: ready event, authenticated health (`status = ok`, schema `0002_v2_account_ownership`), `/docs` 404, queue API 200, graceful shutdown 202, exit code 0, database/log creation, bundled migrations present, and no token in logs. The automated `test_run_backend.py` suite continues to exercise the development `run_backend.py` entry point.
 
 ## 10. Test coverage in this milestone
 
@@ -475,14 +578,19 @@ Output: `backend\build\dist\telejoin-backend\telejoin-backend.exe` plus its `_in
 |---|---|
 | `test_config.py` | Environment loading, directory layout, token and backup bounds, secret masking |
 | `test_logging.py` | JSON log format, rotation handler setup, redaction in messages, arguments and exceptions, invitation URL/hash redaction, third-party loggers quiet at DEBUG (no SQL parameter leaks) |
-| `test_database.py` | PRAGMAs, defaults, cascade delete, CHECK constraints, unique fingerprint, single account row, graceful-shutdown WAL checkpoint |
+| `test_database.py` | PRAGMAs, defaults, cascade delete, CHECK constraints, unique fingerprint, multiple accounts, account-scoped collected links/settings, graceful-shutdown WAL checkpoint |
 | `test_backup_service.py` | Online backup contents, timestamp naming, collisions, rotation, unrelated files |
-| `test_migrations.py` | Fresh migration, idempotent rerun, backup before migrating an existing database, downgrade/re-upgrade, backup retention |
+| `test_migrations.py` | Fresh migration to head, idempotent rerun, backup before migrating an existing database, downgrade/re-upgrade, backup retention |
+| `test_migrations_v2.py` | V1→V2 backfill with/without account, legacy owner, duplicate fingerprints, status/payload preservation, pinned pre-V2 bundle with secret files, failed-migration restoration and failed-copy diagnostics, pinned backup surviving rotation, downgrade rules |
 | `test_security.py` | Token generation and constant-time matching |
 | `test_api.py` | 401 handling, health payload, strengthened security headers, disabled docs, trusted host (including rejection of `testserver`), 1 MiB body limit for declared and streamed bodies, unknown-field rejection, shutdown endpoint, startup failure logging, data persistence across restart |
 | `test_run_backend.py` | Real subprocess: handshake errors, ready event, health via HTTP, graceful shutdown exit code 0, stdin-close shutdown and port release, env-token dev mode |
 | `test_session_crypto.py` | DPAPI-wrapped key reuse, AES-GCM roundtrip, purpose binding, tamper detection, missing key never replaced, session/credential stores, corrupted files, atomic writes leave no temp files |
 | `test_telegram_auth.py` | Token protection on Telegram routes, validation, code send and phone masking, encrypted persistence (plaintext absent from disk), saved credential reuse, 2FA flow, wrong code retry, FloodWait surfaced with `retry_after`, cancel, logout revocation and cleanup, account verify success and revoked session, missing session file marks unauthorized, secrets absent from logs, account survives restart. Uses a protocol-shaped fake Telethon client; no network access |
+| `test_accounts_api.py` | V2 credentials status/update/delete, token protection, restrictions while accounts exist, encrypted credential persistence; per-account sign-in with saved credentials, two isolated encrypted session files, account list/envelope shapes, per-account verify/disconnect/soft-remove/re-add/resurrect, account mismatch/conflict isolation, legacy owner read-only and never overwritten, two-step flow, revoked/missing session per-account reconciliation, V1 logout compatibility, no secrets in responses/logs |
+| `test_links_api.py` | V2 account-scoped collected-link extraction and add, masked private invites, dedupe/re-add, main-process copy resolution and cross-account isolation, public/private/batch read-only validation, fatal auth invalidation, manual overrides, soft removal, legacy read-only guard, missing-key protection |
+| `test_account_data_api.py` | V2 account-scoped batch queue preview/add outcomes, summaries, metadata, private invite encryption/export, ownership and legacy read-only guards, scoped lifecycle/dashboard/history/exports, V1-compatible route resolution/auth |
+| `test_account_worker.py` | V2 per-account session selection and Telethon client switching, rate-limited account not blocking another account's queue, fatal auth invalidation limited to the claiming account while other queues proceed |
 | `test_link_parser.py` | Public usernames, post links, private invites (`+`, `joinchat`, `?invite=`), `tg://resolve`/`join`, optional schemes and `www.`, canonical normalization, rejection of non-Telegram hosts/schemes (`javascript:`, `data:`), reserved paths, bad usernames/invite hashes, oversized input, masking (last 4 chars, truncation), batch splitting on whitespace/commas/semicolons, and the 50-link limit |
 | `test_queue_api.py` | Windows DPAPI guard; token protection on queue/history routes; empty queue; preview does not write; add encrypts private invites (plaintext absent from DB and API, masked display); duplicate detection in batch and against the queue; invalid-only batches; 50-link limit; lifecycle transitions (start/pause/resume/stop, connected-account requirement, explicit start confirmation and decline/malformed cases, empty-queue completion, rate-limited-only start); retry allowed statuses; remove and processing guard; clear finished; overwritten/interrupted-state recovery; graceful shutdown pauses a running queue; history pagination newest-first; missing-key guards and generic private-label fallback; structured errors |
 | `test_join_worker.py` | Windows DPAPI guard; fake Telethon protocol tests for public resolution (non-group, basic chat, already member, confirmation, WebView, unconfirmed retry, FloodWait, fatal auth, RPC/timeout) and private invites (`ChatInviteAlready`, `ChatInvite`, `ChatInvitePeek`, `request_needed`, `InviteRequestSent`, WebView, expired/invalid, unconfirmed retry); error mapping including `AuthKeyNotFound`; real worker tests for confirmation gating, pause/stop finishing an in-flight call before the next item, resume/restart, rate-limit scheduling holding later items until due and retrying earlier first, fatal auth and pre-join session rejection pausing and invalidating the account, network connect failure pausing without invalidating, crash recovery verifying membership before retry, graceful shutdown ordering and WAL-safe outcome, unstarted claim release restoring attempt count; API integration through the real worker verifying sequential completion and absence of invite hashes from API/DB/logs |

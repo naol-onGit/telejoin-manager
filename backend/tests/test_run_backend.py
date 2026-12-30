@@ -174,7 +174,7 @@ def test_handshake_ready_health_and_graceful_shutdown(tmp_path: Path) -> None:
             body = health.json()
             assert body["status"] == "ok"
             assert body["database"]["status"] == "ok"
-            assert body["database"]["schema_revision"] == "0001_initial"
+            assert body["database"]["schema_revision"] == "0002_v2_account_ownership"
 
             shutdown = client.post(f"{base_url}/api/v1/system/shutdown", headers=AUTH_HEADERS)
             assert shutdown.status_code == 202

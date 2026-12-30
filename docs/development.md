@@ -107,7 +107,7 @@ Run all backend tests from the repository root:
 backend\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-Expected final line: `211 passed, 1 warning` (one third-party deprecation warning from Starlette's TestClient is expected and harmless). The suite takes about two minutes because `test_run_backend.py` starts the real backend process several times.
+Expected final line: `225 passed, 1 warning` (one third-party deprecation warning from Starlette's TestClient is expected and harmless). The suite takes under two minutes because `test_run_backend.py` starts the real backend process several times.
 
 Run only the fast tests while developing:
 
@@ -153,10 +153,10 @@ Expected results:
 - `npm run typecheck` exits with code 0 and no output.
 - `npm run test:unit` prints `tests 79`, `pass 79`, `fail 0` (about 30 seconds; one test starts the real Python backend and restarts it). Includes backend client parsing for queue/history/settings/dashboard/renderer network policy, export endpoints, explicit start/export/delete confirmation validation, notification watcher behavior, data-reset safety (including the child-process cwd sentinel), and preload channel sync.
 - `npm run test:smoke` runs two real Electron launches (hidden window, temporary data folder):
-  - success path: `[smoke] PASSED: ready (version 0.1.0, schema 0001_initial, port <port>), graceful stop, no orphans`
+  - success path: `[smoke] PASSED: ready (version 0.1.0, schema 0002_v2_account_ownership, port <port>), graceful stop, no orphans`
   - failure path: `[smoke] PASSED: failure path OK (code exited_early, renderer ready, no orphans)`
 - `npm run test:e2e` prints `[e2e] PASSED: 32 checks, backend ready, settings/queue/history/dashboard verified, no secret leakage, graceful stop, no orphans`.
-- Backend pytest prints `211 passed, 1 warning` (`205 passed, 1 warning` without the subprocess tests).
+- Backend pytest prints `225 passed, 1 warning` (`219 passed, 1 warning` without the subprocess tests).
 
 Run the app manually:
 

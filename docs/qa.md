@@ -21,17 +21,17 @@ Expected results:
 - `npm run typecheck`: exit code 0, no diagnostics.
 - `npm run test:unit`: 79 Node tests, all passing. Covers locator, API client parsers/validators, preload allowlist, IPC sender/input/confirmation validation, renderer network policy, notifications, data-reset safety, and backend manager (including a real Python backend).
 - `npm run test:smoke`: two real Electron launches:
-  - success: `[smoke] PASSED: ready (version 0.1.0, schema 0001_initial, port <port>), graceful stop, no orphans`
+  - success: `[smoke] PASSED: ready (version 0.1.0, schema 0002_v2_account_ownership, port <port>), graceful stop, no orphans`
   - failure: `[smoke] PASSED: failure path OK (code exited_early, renderer ready, no orphans)`
 - `npm run test:e2e`: `[e2e] PASSED: 32 checks, backend ready, settings/queue/history/dashboard verified, no secret leakage, graceful stop, no orphans`.
-- Backend pytest: `211 passed, 1 warning` (fast subset without `test_run_backend.py`: `205 passed, 1 warning`). The one warning is Starlette's `TestClient` deprecation notice from the pinned dependency set. The full run takes about two minutes because `test_run_backend.py` starts real backend subprocesses.
+- Backend pytest: `225 passed, 1 warning` (fast subset without `test_run_backend.py`: `219 passed, 1 warning`). The one warning is Starlette's `TestClient` deprecation notice from the pinned dependency set. The full run takes under two minutes because `test_run_backend.py` starts real backend subprocesses.
 - `scripts/verify_repository.ps1`: `Repository verification passed.`
 
 The E2E scenario (`tests/electron-e2e.cjs` + `electron/e2e.ts`) runs inside the real sandboxed renderer of the built app with a temporary `TeleJoinManager` data folder. It checks:
 
 1. Preload namespaces exactly match the allowlist; no Node.js globals; no filesystem/shell/ipcRenderer bridge.
 2. Production CSP includes `connect-src 'none'`; a real `fetch()` to the internet fails/is blocked; dashboard renders "Local service connected" from live backend state.
-3. `system.getState()` returns ready backend with schema `0001_initial`.
+3. `system.getState()` returns ready backend with schema `0002_v2_account_ownership`.
 4. Confirmation gates reject queue start/export/delete-all without explicit `true`; a confirmed start without a Telegram account returns `telegram_not_connected`.
 5. Strict IPC validation rejects unknown settings fields, invalid history paging, and invalid queue item IDs.
 6. Settings get/update/re-read round-trips.
@@ -47,7 +47,7 @@ Use `npm start` (unpackaged) or the installed `TeleJoin-Manager-Setup.exe` app (
 
 ### Startup, failure, shutdown
 
-- [ ] Fresh launch shows the loading screen, then the dashboard with backend version `0.1.0`, schema `0001_initial`, database OK, loopback port, and real data/log paths.
+- [ ] Fresh launch shows the loading screen, then the dashboard with backend version `0.1.0`, schema `0002_v2_account_ownership`, database OK, loopback port, and real data/log paths.
 - [ ] Dashboard analytics load from the live backend; **Refresh analytics** works.
 - [ ] Failure diagnostics: in an unpackaged build, launch with `TELEJOIN_PYTHON` pointing at a non-existent executable (or temporarily break the venv path). Confirm the diagnostics screen shows code, exit code, recent redacted output, and **Retry / Open logs folder / Exit** all work. Retry after fixing the path recovers.
 - [ ] Close the window while the queue is idle: app exits cleanly; Task Manager / `Get-Process python -ErrorAction SilentlyContinue` shows no remaining backend process.
@@ -122,7 +122,7 @@ These checks were run locally and are not a substitute for the clean-machine che
 
 - [x] Silent install `TeleJoin-Manager-Setup.exe /S`: exit code 0; per-user install under `%LOCALAPPDATA%\Programs\TeleJoin Manager\`; no administrator elevation; HKCU uninstall entry present and no HKLM entry; Start Menu shortcut and desktop shortcut created; no processes left running.
 - [x] Installed layout includes `TeleJoin Manager.exe`, `Uninstall TeleJoin Manager.exe`, `resources\app.asar`, `resources\backend\telejoin-backend.exe`, and `resources\backend\_internal\`.
-- [x] Packaged backend direct handshake test: ready event, authenticated health `status = ok` / schema `0001_initial`, `/docs` 404, `/api/v1/queue` 200, `/api/v1/system/shutdown` 202, exit code 0, database/log created, bundled migrations present, token absent from logs.
+- [x] Packaged backend direct handshake test (V1 package): ready event, authenticated health `status = ok` / schema `0001_initial`, `/docs` 404, `/api/v1/queue` 200, `/api/v1/system/shutdown` 202, exit code 0, database/log created, bundled migrations present, token absent from logs. Re-run the check after packaging V2 and expect schema `0002_v2_account_ownership`.
 - [x] Installed Electron app launched with `LOCALAPPDATA` and `APPDATA` redirected to a temporary directory (packaged builds ignore `TELEJOIN_DATA_DIR_OVERRIDE`): backend reached `ready` in `logs\electron.log`, data folders/database/logs were created, the window opened, and closing the window exited with code 0 with no orphaned `telejoin-backend.exe`; logs contained no token; real development data under `%LOCALAPPDATA%\TeleJoinManager\` was unchanged.
 - [x] Silent reinstall/upgrade over the existing installation: exit code 0; application files replaced; Start Menu and desktop shortcuts present; `%LOCALAPPDATA%\TeleJoinManager\` unchanged.
 - [x] Silent uninstall `/currentuser /S`: exit code 0; installation directory, shortcuts, and HKCU uninstall entry removed; `%LOCALAPPDATA%\TeleJoinManager\` preserved and unchanged.
@@ -136,7 +136,7 @@ Use a fresh Windows environment with no Python, Node.js, VS Code, Git, or prior 
 - [ ] Verify integrity before running: `Get-FileHash .\TeleJoin-Manager-Setup.exe -Algorithm SHA256` matches the `.sha256` file.
 - [ ] Run `TeleJoin-Manager-Setup.exe`: expect an unsigned-publisher SmartScreen warning; confirm no administrator/UAC prompt appears.
 - [ ] Interactive installer: choose an installation directory; verify the custom page after the directory page has **Create a desktop shortcut for TeleJoin Manager** checked by default. Complete one install with it checked and one with it unchecked; confirm Start Menu shortcut is always created and the desktop shortcut follows the checkbox. Confirm launch-after-finish option works.
-- [ ] Confirm the app launches from the Finish page/Start Menu: loading screen → dashboard with version `0.1.0`, schema `0001_initial`, database OK, loopback port, and real data/log paths. No Python, Node.js, or database setup is requested.
+- [ ] Confirm the app launches from the Finish page/Start Menu: loading screen → dashboard with version `0.1.0`, schema `0002_v2_account_ownership`, database OK, loopback port, and real data/log paths. No Python, Node.js, or database setup is requested.
 - [ ] Confirm `%LOCALAPPDATA%\TeleJoinManager\` is created at runtime and `%LOCALAPPDATA%\Programs\TeleJoin Manager\resources\backend\telejoin-backend.exe` is running under the app (Task Manager). Confirm `logs\electron.log` and `logs\backend.log` contain no launch token, `Authorization: Bearer`, API hash, login code, 2FA password, session string, or private invite code.
 - [ ] Change a setting (for example theme) and add a non-Telegram test link or verify the database exists, close the app, and confirm no `telejoin-backend.exe` process remains in Task Manager.
 - [ ] Launch again: saved settings/data persist.

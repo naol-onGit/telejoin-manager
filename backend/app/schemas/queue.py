@@ -67,6 +67,7 @@ class QueueInfoResponse(BaseModel):
     paused_at: datetime | None = None
     stopped_at: datetime | None = None
     completed_at: datetime | None = None
+    account_id: int | None = None
 
 
 ItemStatusLiteral = Literal[
@@ -101,6 +102,9 @@ class QueueItemResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     processed_at: datetime | None = None
+    collected_link_id: int | None = None
+    batch_number: int | None = None
+    batch_position: int | None = None
 
 
 class QueueCountsResponse(BaseModel):
@@ -138,6 +142,7 @@ class HistoryEventResponse(BaseModel):
     event_type: str
     queue_id: int | None = None
     queue_item_id: int | None = None
+    account_id: int | None = None
     message: str
     details: dict[str, Any] | None = None
     created_at: datetime
@@ -148,3 +153,50 @@ class HistoryListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class QueueBatchSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    link_ids: list[int] = Field(min_length=1, max_length=5000)
+
+
+class QueueBatchEntryResponse(BaseModel):
+    link_id: int
+    display: str | None = None
+    link_type: str | None = None
+    status: str | None = None
+    effective_status: str | None = None
+    access_requirement: str | None = None
+    outcome: str
+    eligible: bool
+    requires_approval: bool
+    needs_validation: bool
+    added: bool = False
+
+
+class QueueBatchSummary(BaseModel):
+    total: int
+    eligible: int
+    added: int
+    approval_required: int
+    already_member: int
+    invalid: int
+    expired: int
+    unavailable: int
+    needs_validation: int
+    duplicate_batch: int
+    duplicate_queue: int
+    missing: int
+    already_queued: int
+
+
+class QueueBatchPreviewResponse(BaseModel):
+    entries: list[QueueBatchEntryResponse]
+    summary: QueueBatchSummary
+
+
+class QueueBatchAddResponse(BaseModel):
+    entries: list[QueueBatchEntryResponse]
+    summary: QueueBatchSummary
+    queue: QueueStateResponse

@@ -127,7 +127,7 @@ async function rendererScenario(): Promise<RendererScenarioResult> {
           stateResult.backend &&
           stateResult.backend.phase === "ready" &&
           stateResult.backend.databaseStatus === "ok" &&
-          stateResult.backend.schemaRevision === "0001_initial"
+          stateResult.backend.schemaRevision === "0002_v2_account_ownership"
       )
     );
 

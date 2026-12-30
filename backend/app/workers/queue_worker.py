@@ -59,6 +59,7 @@ class QueueWorker:
         self._stopping = False
         self._task: asyncio.Task[None] | None = None
         self._client: Any | None = None
+        self._client_account_id: int | None = None
 
     @property
     def is_running(self) -> bool:
@@ -166,7 +167,7 @@ class QueueWorker:
 
     async def _process(self, claim: WorkerClaim) -> None:
         try:
-            client = await self._ensure_client()
+            client = await self._ensure_client(claim.account_id)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -183,7 +184,7 @@ class QueueWorker:
                 pause_queue=True,
             )
             if result.recorded and self._should_invalidate(error, outcome):
-                await self._invalidate_account()
+                await self._invalidate_account(claim.account_id)
             return
 
         try:
@@ -211,18 +212,22 @@ class QueueWorker:
             complete_queue=not self._stopping,
         )
         if result.recorded and result.fatal_auth:
-            await self._invalidate_account()
+            await self._invalidate_account(claim.account_id)
 
-    async def _ensure_client(self) -> Any:
-        if self._client is not None:
+    async def _ensure_client(self, account_id: int | None) -> Any:
+        if self._client is not None and self._client_account_id == account_id:
             return self._client
-        client = await self._telegram_auth.open_background_client()
+        if self._client is not None:
+            await self._disconnect_client()
+        client = await self._telegram_auth.open_background_client(account_id)
         self._client = client
+        self._client_account_id = account_id
         return client
 
     async def _disconnect_client(self) -> None:
         client = self._client
         self._client = None
+        self._client_account_id = None
         if client is None:
             return
         try:
@@ -268,9 +273,9 @@ class QueueWorker:
             }
         return False
 
-    async def _invalidate_account(self) -> None:
+    async def _invalidate_account(self, account_id: int | None) -> None:
         try:
-            await self._telegram_auth.mark_unauthorized()
+            await self._telegram_auth.mark_unauthorized(account_id)
         except Exception as error:
             logger.warning(
                 "Could not mark Telegram account unauthorized (%s)",

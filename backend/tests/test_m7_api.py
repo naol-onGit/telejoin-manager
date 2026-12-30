@@ -6,6 +6,7 @@ import csv
 import io
 import sqlite3
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -207,24 +208,28 @@ def test_dashboard_aggregates_queue_and_recent_activity(api) -> None:
     rows = db_query(api.settings, "SELECT id FROM queue_items ORDER BY position")
     assert len(rows) == 4
     first, second, third, fourth = (row[0] for row in rows)
+    recent = datetime.now(timezone.utc) - timedelta(hours=1)
+    first_ts = (recent - timedelta(minutes=15)).isoformat()
+    second_ts = (recent - timedelta(minutes=10)).isoformat()
+    third_ts = (recent - timedelta(minutes=5)).isoformat()
     db_execute(
         api.settings,
-        "UPDATE queue_items SET status = 'joined', processed_at = '2026-12-21T10:00:00+00:00', "
+        "UPDATE queue_items SET status = 'joined', processed_at = ?, "
         "community_title = 'Alpha' WHERE id = ?",
-        (first,),
+        (first_ts, first),
     )
     db_execute(
         api.settings,
-        "UPDATE queue_items SET status = 'already_joined', processed_at = '2026-12-21T10:05:00+00:00' "
+        "UPDATE queue_items SET status = 'already_joined', processed_at = ? "
         "WHERE id = ?",
-        (second,),
+        (second_ts, second),
     )
     db_execute(
         api.settings,
         "UPDATE queue_items SET status = 'failed', error_code = 'join_failed', "
         "error_message = 'Telegram rejected the request.', "
-        "processed_at = '2026-12-21T10:10:00+00:00' WHERE id = ?",
-        (third,),
+        "processed_at = ? WHERE id = ?",
+        (third_ts, third),
     )
     db_execute(
         api.settings,

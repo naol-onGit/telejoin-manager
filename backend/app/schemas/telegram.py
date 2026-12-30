@@ -64,3 +64,55 @@ class AuthVerifyResponse(BaseModel):
 
 class TelegramActionResponse(BaseModel):
     status: Literal["cancelled", "disconnected"]
+
+
+class TelegramCredentialsStatus(BaseModel):
+    configured: bool
+
+
+class TelegramCredentialsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    api_id: int = Field(ge=1, le=2_147_483_647)
+    api_hash: SecretStr = Field(min_length=1, max_length=256)
+
+
+class TelegramAccountRecord(BaseModel):
+    id: int
+    account_kind: Literal["telegram", "legacy_v1"]
+    connection_status: Literal["connected", "disconnected", "attention", "removed"]
+    connected: bool
+    read_only: bool
+    telegram_user_id: int | None = None
+    username: str | None = None
+    display_name: str | None = None
+    phone_masked: str | None = None
+    connected_at: datetime | None = None
+    last_verified_at: datetime | None = None
+    removed_at: datetime | None = None
+
+
+class TelegramAccountsResponse(BaseModel):
+    accounts: list[TelegramAccountRecord]
+
+
+class TelegramAccountEnvelope(BaseModel):
+    account: TelegramAccountRecord
+
+
+class AccountAuthStartRequest(BaseModel):
+    """Start a sign-in using the saved application-level API credentials."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str = Field(min_length=1, max_length=64)
+    account_id: int | None = Field(default=None, ge=1)
+
+
+class AccountAuthStartResponse(AuthStartResponse):
+    target_account_id: int | None = None
+
+
+class AccountAuthVerifyResponse(BaseModel):
+    status: Literal["connected", "password_required"]
+    account: TelegramAccountRecord | None = None

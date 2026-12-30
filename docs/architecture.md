@@ -1,7 +1,7 @@
 # TeleJoin Manager — System Architecture
 
-**Status:** Accepted for implementation
-**Date:** 2026-12-20
+**Status:** Accepted for implementation (updated for V2 multi-account backend)
+**Date:** 2026-12-20 (V2 backend update 2026-12-30)
 **Scope:** Local-first Windows desktop application
 
 ## 1. Goals and constraints
@@ -38,7 +38,8 @@ Constraints:
 |        v                                                               |
 |  Python backend process (PyInstaller build)                            |
 |   - FastAPI + Uvicorn on 127.0.0.1:<ephemeral port>                    |
-|   - authentication, link parsing, queue runner, history, exports        |
+|   - multi-account auth, scoped links/queues, history, exports          |
+|   - one sequential runner switching per-account Telethon clients       |
 |   - Telethon client -----------------------------> Telegram MTProto    |
 |   - SQLAlchemy + aiosqlite                                              |
 |        |                                                               |
@@ -79,7 +80,7 @@ Constraints:
 ### 3.3 Python backend
 
 - Packaged as a PyInstaller **one-directory** build (`telejoin-backend.exe`) because one-file builds are slower to launch and more likely to trigger antivirus heuristics.
-- Runs as one process: FastAPI/Uvicorn, one Telethon client, and one in-process queue runner.
+- Runs as one process: FastAPI/Uvicorn, one in-process queue worker, short-lived Telethon clients for sign-in/link validation, and a background Telethon client switched to the account owning the current queue item.
 - Listens only on `127.0.0.1` on an ephemeral port.
 - Requires the per-launch token on every request and disables interactive API documentation.
 - Holds all business logic and all access to Telegram and SQLite.
@@ -92,7 +93,7 @@ Runtime data is stored outside the installation directory so upgrades and uninst
 ```text
 %LOCALAPPDATA%\TeleJoinManager\
 ├── database\telejoin.db
-├── sessions\telegram.session.enc
+├── sessions\telegram.session.enc, account-<id>.session.enc
 ├── config\session.key (DPAPI-wrapped), telegram_credentials.enc
 ├── electron\ (Chromium profile)
 ├── logs\backend.log, electron.log
@@ -104,11 +105,13 @@ See [Local data and sessions](#7-local-data-and-sessions).
 ### 3.5 Telegram integration
 
 - **Telethon only** for account operations. The Bot API is not part of the desktop architecture.
-- Authentication: phone number -> login code -> optional two-step password -> encrypted Telethon session.
-- Public links: resolve the username and verify the target is a group or channel.
+- App-level Telegram API credentials (`api_id`/`api_hash`) are configured once, stored encrypted, and never returned to the renderer.
+- Multiple independent Telegram accounts are supported. Each account has its own encrypted session file, collected links, queue, history, dashboard, settings, and connection status; ownership is enforced in the backend.
+- Authentication: phone number -> login code -> optional two-step password -> encrypted per-account Telethon session.
+- Public links: resolve the username and verify the target is a group or channel. Reads and validation never join.
 - Private invitations: inspect the invite hash, detect already-member, invalid, expired, and approval-required states, then join only after explicit user start.
 - Membership outcomes are based on Telegram responses or verification checks, never on optimistic UI state.
-- One sequential operation at a time. No multiple accounts, proxies, or parallel joining.
+- Joining remains sequential: one operation at a time, no proxies or parallel joining. A rate-limited item blocks later items of that account's queue but does not block another account's ready queue, and only one Telethon client is active at a time.
 
 ## 4. Queue model and statuses
 
@@ -120,10 +123,13 @@ idle -> running -> paused -> running
                 -> completed
 ```
 
-- The user explicitly starts a queue.
+- V2 keeps one queue per account. Reads, mutations, history, dashboard analytics, and exports are scoped to that account; cross-account IDs are rejected as not found.
+- Before queueing, links are extracted into an account-scoped collected-link library, optionally validated against Telegram without joining, and classified in an intelligent batch preview. Only `eligible` and `approval_required` links are added; `needs_validation`, `already_member`, `invalid`, `expired`, `unavailable`, duplicates, and missing links are skipped with explicit reasons.
+- The user explicitly starts a queue for a specific account.
 - Starting a queue shows a confirmation explaining that the user's Telegram account will join the selected communities and that Telegram limits apply.
 - A queue restored at application startup is always **paused** (or stopped), never automatically running.
 - Pause and Stop let the current Telegram call finish, save its result, then stop before the next item.
+- A fatal authentication failure pauses only the claiming account's queue and marks only that account as needing attention; other accounts' running queues continue.
 
 ### Item statuses
 
@@ -143,9 +149,10 @@ Allowed transitions are enforced by the queue service, not by API callers.
 
 ### Crash and shutdown recovery
 
-- If the backend stops while an item is `processing`, the next startup returns that item to `pending` with an activity log entry.
+- If the backend stops while an item is `processing`, the next startup returns that item to `pending` with an activity log entry scoped to its account.
 - When retrying an uncertain join, the backend first checks current membership so a join that actually succeeded becomes `already_joined`, not a duplicate attempt.
 - Database writes are transactional so a confirmed join result is not lost.
+- The hidden legacy V1 owner account is readable/exportable but read-only; legacy queues and links are preserved rather than rewritten.
 
 ## 5. Local communication and IPC
 
@@ -154,6 +161,7 @@ Allowed transitions are enforced by the queue service, not by API callers.
 - Electron main is the only client of the local HTTP API. It validates inputs and maps narrow IPC channels to backend endpoints.
 - FastAPI still validates every payload with Pydantic and enforces its own ownership/state rules.
 - The renderer calls only methods such as `auth.getStatus`, `queue.addLinks`, `queue.start`, `history.search`, and `settings.update`; it cannot send arbitrary HTTP requests or shell commands.
+- V2 backend routes are account-scoped (`/api/v1/accounts/{id}/...`); private-invite plaintext is resolved by the main process from backend IDs for clipboard copy and never sent to the renderer.
 - IPC handlers verify the sender frame and reject untrusted origins.
 
 ## 6. Process lifecycle
@@ -187,19 +195,22 @@ Allowed transitions are enforced by the queue service, not by API callers.
 
 | Table | Purpose |
 |---|---|
-| `telegram_account` | Single local account: Telegram user ID, username, display name, masked phone, session reference, connection timestamps |
-| `queues` | Queue name, status, timestamps |
-| `queue_items` | Link, type, encrypted private invite, fingerprint, community metadata, status, retry time, attempt count, error details, timestamps |
-| `activity_logs` | Safe event history without secrets |
+| `telegram_account` | Multiple account records (V1 single row preserved on upgrade): Telegram user ID, username, display name, masked phone, session reference, account kind, connection status, timestamps |
+| `account_settings` | Per-account key/value settings as JSON text |
+| `collected_links` | Account-scoped public/private links with separate visibility, access requirement, validation status, manual override, and soft removal |
+| `queues` | Account-owned queue name, status, timestamps |
+| `queue_items` | Link, type, encrypted private invite, fingerprint, community metadata, status, retry time, attempt count, error details, batch fields, collected-link reference, timestamps |
+| `activity_logs` | Account-attributed safe event history without secrets |
 | `app_settings` | Theme and notification preferences |
 | `alembic_version` | Migration version managed by Alembic |
 
 ### Protection rules
 
-- A random 256-bit data key encrypts the Telethon session and private invitation URLs using AES-256-GCM.
-- The data key is stored wrapped by Windows DPAPI for the current Windows user (`config\session.key`).
+- A random 256-bit data key encrypts each account's Telethon session, app-level Telegram API credentials, and private invitation URLs using AES-256-GCM with purpose-bound associated data.
+- The data key is stored wrapped by Windows DPAPI for the current Windows user (`config\session.key`). A missing or unreadable key is never regenerated over existing encrypted data.
+- Session files are isolated per account: `sessions\telegram.session.enc` for the migrated/first account and `sessions\account-<id>.session.enc` for additional accounts. App credentials live only in `config\telegram_credentials.enc`.
 - Codes and two-step passwords are never written to disk, logs, or crash reports.
-- Private invite codes are never logged. Deduplication uses a keyed HMAC fingerprint.
+- Private invite codes are never logged or returned in plaintext by list/history/queue APIs. Deduplication uses a keyed HMAC fingerprint; extraction displays only masked values such as `t.me/+••••3456`.
 - Logs are rotated and redact tokens, session material, phone numbers, and invite codes.
 - CSV exports contain plaintext invitation links by design and are created only after a user warning.
 - The installer contains no user data or session files.
@@ -208,7 +219,7 @@ Allowed transitions are enforced by the queue service, not by API callers.
 
 - WAL journal mode, foreign keys enabled, busy timeout configured.
 - A single backend process owns all writes.
-- A timestamped backup is taken before each migration; the five newest backups are retained.
+- A timestamped backup is taken before each migration; the five newest regular backups are retained. V1→V2 upgrades also create a pinned pre-V2 bundle (database plus encrypted files and manifest) outside normal rotation. Failed upgrades preserve a diagnostic copy and restore the pre-migration database.
 
 ### Directory handling
 
@@ -239,7 +250,8 @@ The installer is initially unsigned. Windows SmartScreen may show an unknown-pub
 
 - Cloud sync, multi-device sync, and hosted accounts.
 - Telegram bot notifications or Telegram Mini App hosting.
-- Multiple Telegram accounts or proxy rotation.
+- Proxy rotation or any rate-limit bypass.
+- Parallel joining across accounts (V2 supports multiple accounts with isolated data but still joins sequentially).
 - macOS/Linux installers or Windows ARM64 builds.
 - Auto-update delivery (manual installer upgrades preserve user data).
 

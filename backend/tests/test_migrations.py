@@ -18,9 +18,11 @@ from app.services.migration_service import (
 )
 
 EXPECTED_TABLES = {
+    "account_settings",
     "activity_logs",
     "alembic_version",
     "app_settings",
+    "collected_links",
     "queue_items",
     "queues",
     "telegram_account",
@@ -39,7 +41,7 @@ def _table_names(database_path: Path) -> set[str]:
 
 
 def test_head_revision_constant() -> None:
-    assert get_head_revision() == "0001_initial"
+    assert get_head_revision() == "0002_v2_account_ownership"
     assert get_migrations_dir().is_dir()
 
 
@@ -55,8 +57,8 @@ def test_fresh_database_is_created_and_migrated(make_settings) -> None:
     result = run_migrations(settings.database_path, settings.backups_dir, keep_backups=settings.backup_keep)
 
     assert result.previous_revision is None
-    assert result.current_revision == "0001_initial"
-    assert result.head_revision == "0001_initial"
+    assert result.current_revision == "0002_v2_account_ownership"
+    assert result.head_revision == "0002_v2_account_ownership"
     assert result.migrated is True
     assert result.backup_path is None
     assert settings.database_path.is_file()
@@ -71,8 +73,8 @@ def test_second_run_is_a_no_op(make_settings) -> None:
 
     second = run_migrations(settings.database_path, settings.backups_dir)
 
-    assert second.previous_revision == "0001_initial"
-    assert second.current_revision == "0001_initial"
+    assert second.previous_revision == "0002_v2_account_ownership"
+    assert second.current_revision == "0002_v2_account_ownership"
     assert second.migrated is False
     assert second.backup_path is None
     assert list_backups(settings.backups_dir) == []
@@ -124,7 +126,7 @@ def test_downgrade_and_reupgrade_creates_backup(make_settings) -> None:
 
     assert result.migrated is True
     assert result.backup_path is not None
-    assert result.current_revision == "0001_initial"
+    assert result.current_revision == "0002_v2_account_ownership"
     assert _table_names(settings.database_path) == EXPECTED_TABLES
     assert len(list_backups(settings.backups_dir)) == 1
 

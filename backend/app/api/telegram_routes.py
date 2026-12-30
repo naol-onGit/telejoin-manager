@@ -16,6 +16,8 @@ from app.schemas.telegram import (
     TelegramAccountInfo,
     TelegramAccountResponse,
     TelegramActionResponse,
+    TelegramCredentialsStatus,
+    TelegramCredentialsUpdate,
 )
 from app.services.session_crypto import SecretStorageError
 from app.services.telegram_auth_service import (
@@ -89,7 +91,7 @@ def _account_info(snapshot: AccountSnapshot | None) -> TelegramAccountInfo | Non
     if snapshot is None:
         return None
     return TelegramAccountInfo(
-        telegram_user_id=snapshot.telegram_user_id,
+        telegram_user_id=snapshot.telegram_user_id or 0,
         username=snapshot.username,
         display_name=snapshot.display_name,
         phone_masked=snapshot.phone_masked,
@@ -104,6 +106,40 @@ def _status_response(result: AccountStatus) -> TelegramAccountResponse:
         account=_account_info(result.account),
         credentials_saved=result.credentials_saved,
     )
+
+
+@router.get("/credentials", response_model=TelegramCredentialsStatus)
+async def get_credentials(request: Request) -> TelegramCredentialsStatus:
+    """Report whether application-level Telegram credentials are configured."""
+
+    service = _service(request)
+    return TelegramCredentialsStatus(configured=service.credentials_configured())
+
+
+@router.put("/credentials", response_model=TelegramCredentialsStatus)
+async def save_credentials(
+    payload: TelegramCredentialsUpdate,
+    request: Request,
+) -> TelegramCredentialsStatus:
+    """Validate and encrypt application-level Telegram API credentials."""
+
+    service = _service(request)
+    configured = await _run(
+        service.save_credentials(
+            api_id=payload.api_id,
+            api_hash=payload.api_hash.get_secret_value(),
+        )
+    )
+    return TelegramCredentialsStatus(configured=configured)
+
+
+@router.delete("/credentials", response_model=TelegramCredentialsStatus)
+async def delete_credentials(request: Request) -> TelegramCredentialsStatus:
+    """Remove app credentials when no saved Telegram account needs them."""
+
+    service = _service(request)
+    configured = await _run(service.delete_credentials())
+    return TelegramCredentialsStatus(configured=configured)
 
 
 @router.get("/account", response_model=TelegramAccountResponse)

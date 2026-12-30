@@ -174,8 +174,8 @@ async function finish(code, signal) {
       check(report.backend?.phase === "ready", `Expected backend.phase ready, got ${report.backend?.phase}`);
       check(report.backend?.version === "0.1.0", `Expected backend version 0.1.0, got ${report.backend?.version}`);
       check(
-        report.backend?.schemaRevision === "0001_initial",
-        `Expected schema 0001_initial, got ${report.backend?.schemaRevision}`
+        report.backend?.schemaRevision === "0002_v2_account_ownership",
+        `Expected schema 0002_v2_account_ownership, got ${report.backend?.schemaRevision}`
       );
       check(report.backend?.databaseStatus === "ok", "Expected healthy database");
       check(typeof report.backend?.port === "number", "Expected loopback port");

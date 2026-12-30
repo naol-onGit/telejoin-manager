@@ -15,7 +15,15 @@ from app.database import (
     create_database_engine,
     create_session_factory,
 )
-from app.models import ActivityLog, AppSetting, Queue, QueueItem, TelegramAccount
+from app.models import (
+    AccountSetting,
+    ActivityLog,
+    AppSetting,
+    CollectedLink,
+    Queue,
+    QueueItem,
+    TelegramAccount,
+)
 from app.services.migration_service import run_migrations
 
 
@@ -260,7 +268,7 @@ async def test_foreign_key_rejects_unknown_queue(migrated_settings: Settings) ->
         await engine.dispose()
 
 
-async def test_only_one_telegram_account_row_is_allowed(migrated_settings: Settings) -> None:
+async def test_multiple_telegram_accounts_are_allowed(migrated_settings: Settings) -> None:
     engine = create_database_engine(migrated_settings.database_path)
     factory = create_session_factory(engine)
     try:
@@ -268,14 +276,151 @@ async def test_only_one_telegram_account_row_is_allowed(migrated_settings: Setti
             session.add(TelegramAccount(id=1, username="first", is_authorized=False))
             await session.commit()
 
+            session.add(TelegramAccount(username="second", is_authorized=False))
+            await session.commit()
+
+            rows = (
+                await session.execute(select(TelegramAccount).order_by(TelegramAccount.id))
+            ).scalars().all()
+            assert [row.username for row in rows] == ["first", "second"]
+            assert [row.account_kind for row in rows] == ["telegram", "telegram"]
+            assert [row.connection_status for row in rows] == ["disconnected", "disconnected"]
+    finally:
+        await engine.dispose()
+
+
+def _public_link(account_id: int, fingerprint: str, username: str = "example") -> CollectedLink:
+    return CollectedLink(
+        account_id=account_id,
+        link_type="public_username",
+        fingerprint=fingerprint,
+        original_url=f"https://t.me/{username}",
+        normalized_url=f"https://t.me/{username}",
+        public_username=username,
+    )
+
+
+async def test_collected_links_are_unique_per_account(migrated_settings: Settings) -> None:
+    engine = create_database_engine(migrated_settings.database_path)
+    factory = create_session_factory(engine)
+    try:
+        async with factory() as session:
+            first = TelegramAccount(username="first", is_authorized=False)
+            second = TelegramAccount(username="second", is_authorized=False)
+            session.add_all([first, second])
+            await session.flush()
+
+            session.add(_public_link(first.id, "a" * 64, "alpha"))
+            session.add(_public_link(second.id, "a" * 64, "alpha"))
+            await session.commit()
+
+            stored = (await session.execute(select(CollectedLink))).scalars().all()
+            assert len(stored) == 2
+            assert {link.account_id for link in stored} == {first.id, second.id}
+            assert all(link.status == "pending_validation" for link in stored)
+            assert all(link.access_requirement == "unknown" for link in stored)
+
+            session.add(_public_link(first.id, "a" * 64, "alpha"))
             with pytest.raises(IntegrityError):
-                await session.execute(
-                    text(
-                        "INSERT INTO telegram_account "
-                        "(id, is_authorized, created_at, updated_at) "
-                        "VALUES (2, 0, '2026-01-01', '2026-01-01')"
-                    )
-                )
+                await session.commit()
+            await session.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        # Private link must not store a public payload.
+        {
+            "link_type": "private_invite",
+            "invite_url_encrypted": "ciphertext",
+            "public_username": "example",
+        },
+        # Public link must keep an original URL for exact copying.
+        {
+            "link_type": "public_username",
+            "public_username": "example",
+            "original_url": None,
+        },
+        # Private link must not store plaintext URL.
+        {
+            "link_type": "private_invite",
+            "invite_url_encrypted": "ciphertext",
+            "original_url": "https://t.me/+secret",
+        },
+        # Explicit manual override must be a known status.
+        {"manual_override_status": "bogus"},
+    ],
+)
+async def test_collected_link_constraints(
+    migrated_settings: Settings, overrides: dict[str, object]
+) -> None:
+    engine = create_database_engine(migrated_settings.database_path)
+    factory = create_session_factory(engine)
+    try:
+        async with factory() as session:
+            account = TelegramAccount(username="owner", is_authorized=False)
+            session.add(account)
+            await session.flush()
+            values: dict[str, object] = {
+                "account_id": account.id,
+                "link_type": "public_username",
+                "fingerprint": "b" * 64,
+                "original_url": "https://t.me/example",
+                "normalized_url": "https://t.me/example",
+                "public_username": "example",
+            }
+            values.update(overrides)
+            session.add(CollectedLink(**values))
+            with pytest.raises(IntegrityError):
+                await session.commit()
+            await session.rollback()
+    finally:
+        await engine.dispose()
+
+
+async def test_account_owned_queues_and_settings_are_scoped(migrated_settings: Settings) -> None:
+    engine = create_database_engine(migrated_settings.database_path)
+    factory = create_session_factory(engine)
+    try:
+        async with factory() as session:
+            first = TelegramAccount(username="first", is_authorized=False)
+            second = TelegramAccount(username="second", is_authorized=False)
+            session.add_all([first, second])
+            await session.flush()
+            first_id = first.id
+            second_id = second.id
+
+            session.add_all(
+                [
+                    Queue(name="First queue", account_id=first_id),
+                    Queue(name="Second queue", account_id=second_id),
+                    # Legacy V1 could contain more than one queue row.
+                    Queue(name="Legacy extra queue", account_id=first_id),
+                    AccountSetting(account_id=first_id, key="queue", value_json="{}"),
+                    AccountSetting(account_id=second_id, key="queue", value_json="{}"),
+                ]
+            )
+            await session.commit()
+
+            queues = (
+                await session.execute(select(Queue).order_by(Queue.id))
+            ).scalars().all()
+            assert [(queue.name, queue.account_id) for queue in queues] == [
+                ("First queue", first_id),
+                ("Second queue", second_id),
+                ("Legacy extra queue", first_id),
+            ]
+    finally:
+        await engine.dispose()
+
+    engine = create_database_engine(migrated_settings.database_path)
+    factory = create_session_factory(engine)
+    try:
+        async with factory() as session:
+            session.add(AccountSetting(account_id=first_id, key="queue", value_json="{}"))
+            with pytest.raises(IntegrityError):
                 await session.commit()
             await session.rollback()
     finally:

@@ -15,8 +15,6 @@ in-process runner lives in ``app.workers``.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 from dataclasses import dataclass, field, replace
@@ -28,9 +26,23 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.models.activity_log import ActivityLog
-from app.models.enums import ItemStatus, LinkType, QueueStatus
+from app.models.collected_link import CollectedLink
+from app.models.enums import (
+    AccessRequirement,
+    CollectedLinkStatus,
+    ItemStatus,
+    LinkType,
+    QueueStatus,
+)
 from app.models.queue import Queue, QueueItem
+from app.services.account_scope import require_account
 from app.services.csv_export import CsvExport, build_csv
+from app.services.link_keys import (
+    FINGERPRINT_DOMAIN,
+    INVITE_URL_PURPOSE,
+    get_fingerprint_key,
+    link_fingerprint,
+)
 from app.services.link_parser import (
     LinkParseError,
     ParsedLink,
@@ -42,9 +54,6 @@ from app.services.session_crypto import ProtectedKeyStore, SecretCipher, SecretS
 from app.telegram.join_engine import JoinOutcome
 
 logger = logging.getLogger("telejoin.queue")
-
-INVITE_URL_PURPOSE = "queue-invite-url"
-FINGERPRINT_DOMAIN = b"TeleJoinManager|v1|fingerprint|"
 MAX_BATCH_TEXT_LENGTH = 120_000
 MAX_EXPORT_ROWS = 10_000
 SEVEN_DAYS = timedelta(days=7)
@@ -103,6 +112,7 @@ class QueueInfo:
     paused_at: datetime | None
     stopped_at: datetime | None
     completed_at: datetime | None
+    account_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +135,9 @@ class QueueItemSnapshot:
     created_at: datetime
     updated_at: datetime
     processed_at: datetime | None
+    collected_link_id: int | None = None
+    batch_number: int | None = None
+    batch_position: int | None = None
 
 
 @dataclass(frozen=True)
@@ -176,6 +189,7 @@ class HistoryEvent:
     message: str
     details: dict[str, Any] | None
     created_at: datetime
+    account_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -212,6 +226,36 @@ class _ReviewedToken:
 
 
 @dataclass(frozen=True)
+class QueueBatchEntry:
+    """One collected link classified for an intelligent batch queue run."""
+
+    link_id: int
+    display: str | None
+    link_type: str | None
+    status: str | None
+    effective_status: str | None
+    access_requirement: str | None
+    outcome: str
+    eligible: bool
+    requires_approval: bool
+    needs_validation: bool
+    added: bool = False
+
+
+@dataclass(frozen=True)
+class QueueBatchPreview:
+    entries: list[QueueBatchEntry]
+    summary: dict[str, int]
+
+
+@dataclass(frozen=True)
+class QueueBatchAddResult:
+    entries: list[QueueBatchEntry]
+    summary: dict[str, int]
+    state: QueueState
+
+
+@dataclass(frozen=True)
 class WorkerClaim:
     """One item atomically claimed for the sequential Telegram worker."""
 
@@ -221,6 +265,7 @@ class WorkerClaim:
     link_type: str
     public_username: str | None = None
     invite_url: str | None = field(default=None, repr=False)
+    account_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -286,22 +331,27 @@ class QueueService:
 
     # ------------------------------------------------------------------ reads
 
-    async def get_state(self) -> QueueState:
+    async def get_state(self, *, account_id: int | None = None) -> QueueState:
         async with self._lock:
             async with self._session_factory() as session:
-                return await self._state(session)
+                if account_id is not None:
+                    await require_account(session, account_id)
+                return await self._state(session, account_id)
 
     async def list_history(
         self,
         *,
+        account_id: int | None = None,
         limit: int = 50,
         offset: int = 0,
         query: str | None = None,
         event_type: str | None = None,
     ) -> HistoryPage:
-        conditions = self._history_conditions(query, event_type)
+        conditions = self._history_conditions(query, event_type, account_id=account_id)
         async with self._lock:
             async with self._session_factory() as session:
+                if account_id is not None:
+                    await require_account(session, account_id)
                 total_statement = select(func.count()).select_from(ActivityLog)
                 if conditions:
                     total_statement = total_statement.where(*conditions)
@@ -321,14 +371,20 @@ class QueueService:
                 events = [self._history_event(row) for row in rows]
                 return HistoryPage(events=events, total=total, limit=limit, offset=offset)
 
-    async def dashboard_stats(self) -> DashboardStats:
-        """Return aggregate queue and activity analytics for the dashboard."""
+    async def dashboard_stats(
+        self,
+        *,
+        account_id: int | None = None,
+    ) -> DashboardStats:
+        """Return account-scoped aggregate queue and activity analytics."""
 
         now = _utcnow()
         cutoff = now - SEVEN_DAYS
         async with self._lock:
             async with self._session_factory() as session:
-                state = await self._state(session)
+                if account_id is not None:
+                    await require_account(session, account_id)
+                state = await self._state(session, account_id)
                 counts = dict(state.counts)
                 successful = counts.get(ItemStatus.JOINED.value, 0) + counts.get(
                     ItemStatus.ALREADY_JOINED.value, 0
@@ -365,9 +421,14 @@ class QueueService:
                         }:
                             joined_recent += 1
 
+                scope_conditions = [self._account_condition(account_id)]
                 history_total = int(
                     (
-                        await session.execute(select(func.count()).select_from(ActivityLog))
+                        await session.execute(
+                            select(func.count())
+                            .select_from(ActivityLog)
+                            .where(*scope_conditions)
+                        )
                     ).scalar_one()
                 )
                 events_recent = int(
@@ -375,7 +436,10 @@ class QueueService:
                         await session.execute(
                             select(func.count())
                             .select_from(ActivityLog)
-                            .where(ActivityLog.created_at >= cutoff)
+                            .where(
+                                *scope_conditions,
+                                ActivityLog.created_at >= cutoff,
+                            )
                         )
                     ).scalar_one()
                 )
@@ -383,6 +447,7 @@ class QueueService:
                     (
                         await session.execute(
                             select(ActivityLog)
+                            .where(*scope_conditions)
                             .order_by(ActivityLog.created_at.desc(), ActivityLog.id.desc())
                             .limit(5)
                         )
@@ -414,6 +479,7 @@ class QueueService:
     async def export_history_csv(
         self,
         *,
+        account_id: int | None = None,
         confirmed: bool,
         query: str | None = None,
         event_type: str | None = None,
@@ -434,9 +500,11 @@ class QueueService:
                 ),
                 http_status=400,
             )
-        conditions = self._history_conditions(query, event_type)
+        conditions = self._history_conditions(query, event_type, account_id=account_id)
         async with self._lock:
             async with self._session_factory() as session:
+                if account_id is not None:
+                    await require_account(session, account_id)
                 statement = select(ActivityLog)
                 if conditions:
                     statement = statement.where(*conditions)
@@ -472,7 +540,12 @@ class QueueService:
             truncated=truncated,
         )
 
-    async def export_queue_csv(self, *, confirmed: bool) -> CsvExport:
+    async def export_queue_csv(
+        self,
+        *,
+        account_id: int | None = None,
+        confirmed: bool,
+    ) -> CsvExport:
         """Export queue results with links, including decrypted private invites.
 
         The caller must pass explicit confirmation because the CSV contains
@@ -491,7 +564,9 @@ class QueueService:
             )
         async with self._lock:
             async with self._session_factory() as session:
-                queue = await self._load_queue(session)
+                if account_id is not None:
+                    await require_account(session, account_id)
+                queue = await self._load_queue(session, account_id)
                 items: list[QueueItem] = []
                 if queue is not None:
                     items = list(
@@ -566,32 +641,46 @@ class QueueService:
 
     # ------------------------------------------------------------ link review
 
-    async def preview_links(self, text: str) -> LinkPreview:
+    async def preview_links(
+        self,
+        text: str,
+        *,
+        account_id: int | None = None,
+    ) -> LinkPreview:
         tokens = self._split(text)
         async with self._lock:
             async with self._session_factory() as session:
-                reviewed = await self._review_tokens(session, tokens)
+                if account_id is not None:
+                    await require_account(session, account_id)
+                reviewed = await self._review_tokens(session, tokens, account_id=account_id)
                 entries = [item.entry for item in reviewed]
                 return LinkPreview(entries=entries, summary=self._preview_summary(entries))
 
-    async def add_links(self, text: str) -> LinkAddResult:
+    async def add_links(
+        self,
+        text: str,
+        *,
+        account_id: int | None = None,
+    ) -> LinkAddResult:
         tokens = self._split(text)
         async with self._lock:
             async with self._session_factory() as session:
-                reviewed = await self._review_tokens(session, tokens)
+                if account_id is not None:
+                    await require_account(session, account_id, writable=True)
+                reviewed = await self._review_tokens(session, tokens, account_id=account_id)
                 addable = [item for item in reviewed if item.entry.status == "ready"]
                 entries: list[LinkReviewEntry] = []
 
                 if not addable:
                     entries = [item.entry for item in reviewed]
-                    state = await self._state(session)
+                    state = await self._state(session, account_id)
                     return LinkAddResult(
                         entries=entries,
                         summary=self._add_summary(entries),
                         state=state,
                     )
 
-                queue = await self._load_queue(session)
+                queue = await self._load_queue(session, account_id)
                 now = _utcnow()
                 if queue is None:
                     queue = Queue(
@@ -599,6 +688,7 @@ class QueueService:
                         status=QueueStatus.IDLE.value,
                         created_at=now,
                         updated_at=now,
+                        account_id=account_id,
                     )
                     session.add(queue)
                     await session.flush()
@@ -664,6 +754,7 @@ class QueueService:
                         f"({summary['duplicate_batch'] + summary['duplicate_queue']} duplicate(s), "
                         f"{summary['invalid']} invalid skipped)."
                     ),
+                    account_id=account_id,
                     queue_id=queue.id,
                     details={
                         "added": summary["added"],
@@ -674,7 +765,7 @@ class QueueService:
                     },
                 )
                 await session.commit()
-                state = await self._state(session)
+                state = await self._state(session, account_id)
                 logger.info(
                     "Queue links added (added=%s, duplicates=%s, invalid=%s)",
                     summary["added"],
@@ -683,9 +774,187 @@ class QueueService:
                 )
                 return LinkAddResult(entries=final_entries, summary=summary, state=state)
 
+    # -------------------------------------------------- collected-link batches
+
+    async def preview_collected_links(
+        self,
+        account_id: int,
+        link_ids: list[int],
+    ) -> QueueBatchPreview:
+        """Classify selected collected links for an intelligent batch preview."""
+
+        async with self._lock:
+            async with self._session_factory() as session:
+                await require_account(session, account_id)
+                entries, _links = await self._classify_queue_batch(
+                    session,
+                    account_id,
+                    link_ids,
+                )
+                return QueueBatchPreview(
+                    entries=entries,
+                    summary=self._batch_summary(entries),
+                )
+
+    async def add_collected_links(
+        self,
+        account_id: int,
+        link_ids: list[int],
+    ) -> QueueBatchAddResult:
+        """Add eligible collected links to the account's queue in one batch."""
+
+        async with self._lock:
+            async with self._session_factory() as session:
+                await require_account(session, account_id, writable=True)
+                entries, links = await self._classify_queue_batch(
+                    session,
+                    account_id,
+                    link_ids,
+                )
+                eligible = [entry for entry in entries if entry.eligible]
+                if not eligible:
+                    state = await self._state(session, account_id)
+                    return QueueBatchAddResult(
+                        entries=entries,
+                        summary=self._batch_summary(entries),
+                        state=state,
+                    )
+
+                queue = await self._load_queue(session, account_id)
+                now = _utcnow()
+                if queue is None:
+                    queue = Queue(
+                        name="Join queue",
+                        status=QueueStatus.IDLE.value,
+                        created_at=now,
+                        updated_at=now,
+                        account_id=account_id,
+                    )
+                    session.add(queue)
+                    await session.flush()
+                elif queue.status == QueueStatus.COMPLETED.value:
+                    queue.status = QueueStatus.IDLE.value
+                    queue.completed_at = None
+                    queue.updated_at = now
+
+                max_position = int(
+                    (
+                        await session.execute(
+                            select(func.coalesce(func.max(QueueItem.position), 0)).where(
+                                QueueItem.queue_id == queue.id
+                            )
+                        )
+                    ).scalar_one()
+                )
+                max_batch = (
+                    await session.execute(
+                        select(func.max(QueueItem.batch_number)).where(
+                            QueueItem.queue_id == queue.id
+                        )
+                    )
+                ).scalar_one()
+                batch_number = int(max_batch or 0) + 1
+                next_position = max_position + 1
+                added_item_ids: list[int] = []
+                added_link_ids: list[int] = []
+
+                for batch_position, entry in enumerate(eligible, start=1):
+                    link = links[entry.link_id]
+                    is_public = link.link_type == LinkType.PUBLIC_USERNAME.value
+                    public_username = link.public_username if is_public else None
+                    normalized_url = None
+                    if is_public:
+                        normalized_url = (
+                            link.normalized_url
+                            or link.original_url
+                            or (
+                                f"https://t.me/{public_username}"
+                                if public_username
+                                else None
+                            )
+                        )
+                    queue_item = QueueItem(
+                        queue_id=queue.id,
+                        collected_link_id=link.id,
+                        batch_number=batch_number,
+                        batch_position=batch_position,
+                        position=next_position,
+                        link_type=link.link_type,
+                        normalized_url=normalized_url,
+                        public_username=public_username,
+                        invite_url_encrypted=(
+                            link.invite_url_encrypted if not is_public else None
+                        ),
+                        fingerprint=link.fingerprint,
+                        status=ItemStatus.PENDING.value,
+                        attempt_count=0,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    session.add(queue_item)
+                    await session.flush()
+                    added_item_ids.append(int(queue_item.id))
+                    added_link_ids.append(int(link.id))
+                    next_position += 1
+
+                added_set = set(added_link_ids)
+                final_entries = [
+                    replace(entry, added=True)
+                    if entry.eligible and entry.link_id in added_set
+                    else entry
+                    for entry in entries
+                ]
+                summary = self._batch_summary(final_entries)
+                self._log(
+                    session,
+                    "links_added",
+                    (
+                        f"Added {summary['added']} link(s) from the link library to the queue "
+                        f"(batch {batch_number}, {summary['approval_required']} requiring approval, "
+                        f"{summary['already_member'] + summary['invalid'] + summary['expired'] + summary['unavailable']} skipped, "
+                        f"{summary['duplicate_batch'] + summary['duplicate_queue']} duplicate(s))."
+                    ),
+                    account_id=account_id,
+                    queue_id=queue.id,
+                    details={
+                        "added": summary["added"],
+                        "batch_number": batch_number,
+                        "approval_required": summary["approval_required"],
+                        "already_member": summary["already_member"],
+                        "invalid": summary["invalid"],
+                        "expired": summary["expired"],
+                        "unavailable": summary["unavailable"],
+                        "needs_validation": summary["needs_validation"],
+                        "duplicate_batch": summary["duplicate_batch"],
+                        "duplicate_queue": summary["duplicate_queue"],
+                        "missing": summary["missing"],
+                        "item_ids": added_item_ids,
+                        "link_ids": added_link_ids,
+                    },
+                )
+                await session.commit()
+                logger.info(
+                    "Collected links queued (account_id=%s, added=%s, batch=%s)",
+                    account_id,
+                    summary["added"],
+                    batch_number,
+                )
+                state = await self._state(session, account_id)
+                return QueueBatchAddResult(
+                    entries=final_entries,
+                    summary=summary,
+                    state=state,
+                )
+
     # ------------------------------------------------------ lifecycle control
 
-    async def start(self, *, telegram_connected: bool, confirmed: bool = False) -> QueueState:
+    async def start(
+        self,
+        *,
+        telegram_connected: bool,
+        confirmed: bool = False,
+        account_id: int | None = None,
+    ) -> QueueState:
         if not confirmed:
             raise QueueError(
                 "confirmation_required",
@@ -698,7 +967,9 @@ class QueueService:
             )
         async with self._lock:
             async with self._session_factory() as session:
-                queue = await self._require_queue(session)
+                if account_id is not None:
+                    await require_account(session, account_id, writable=True)
+                queue = await self._require_queue(session, account_id)
                 if queue.status == QueueStatus.RUNNING.value:
                     raise QueueError(
                         "invalid_transition",
@@ -766,16 +1037,19 @@ class QueueService:
                     session,
                     "queue_started",
                     f"Queue started with {ready} pending link(s).",
+                    account_id=account_id,
                     queue_id=queue.id,
                     details={"pending": ready},
                 )
                 await session.commit()
-                return await self._state(session)
+                return await self._state(session, account_id)
 
-    async def pause(self) -> QueueState:
+    async def pause(self, *, account_id: int | None = None) -> QueueState:
         async with self._lock:
             async with self._session_factory() as session:
-                queue = await self._require_queue(session)
+                if account_id is not None:
+                    await require_account(session, account_id, writable=True)
+                queue = await self._require_queue(session, account_id)
                 if queue.status != QueueStatus.RUNNING.value:
                     raise QueueError(
                         "invalid_transition",
@@ -791,15 +1065,23 @@ class QueueService:
                     session,
                     "queue_paused",
                     "Queue paused. The current Telegram action will finish before the queue stops.",
+                    account_id=account_id,
                     queue_id=queue.id,
                 )
                 await session.commit()
-                return await self._state(session)
+                return await self._state(session, account_id)
 
-    async def resume(self, *, telegram_connected: bool) -> QueueState:
+    async def resume(
+        self,
+        *,
+        telegram_connected: bool,
+        account_id: int | None = None,
+    ) -> QueueState:
         async with self._lock:
             async with self._session_factory() as session:
-                queue = await self._require_queue(session)
+                if account_id is not None:
+                    await require_account(session, account_id, writable=True)
+                queue = await self._require_queue(session, account_id)
                 if queue.status != QueueStatus.PAUSED.value:
                     raise QueueError(
                         "invalid_transition",
@@ -822,15 +1104,18 @@ class QueueService:
                     session,
                     "queue_resumed",
                     "Queue resumed.",
+                    account_id=account_id,
                     queue_id=queue.id,
                 )
                 await session.commit()
-                return await self._state(session)
+                return await self._state(session, account_id)
 
-    async def stop(self) -> QueueState:
+    async def stop(self, *, account_id: int | None = None) -> QueueState:
         async with self._lock:
             async with self._session_factory() as session:
-                queue = await self._require_queue(session)
+                if account_id is not None:
+                    await require_account(session, account_id, writable=True)
+                queue = await self._require_queue(session, account_id)
                 if queue.status not in {QueueStatus.RUNNING.value, QueueStatus.PAUSED.value}:
                     raise QueueError(
                         "invalid_transition",
@@ -847,15 +1132,23 @@ class QueueService:
                     session,
                     "queue_stopped",
                     "Queue stopped. Pending links stay in the queue for the next run.",
+                    account_id=account_id,
                     queue_id=queue.id,
                 )
                 await session.commit()
-                return await self._state(session)
+                return await self._state(session, account_id)
 
-    async def retry_item(self, item_id: int) -> QueueState:
+    async def retry_item(
+        self,
+        item_id: int,
+        *,
+        account_id: int | None = None,
+    ) -> QueueState:
         async with self._lock:
             async with self._session_factory() as session:
-                queue, item = await self._require_item(session, item_id)
+                if account_id is not None:
+                    await require_account(session, account_id, writable=True)
+                queue, item = await self._require_item(session, item_id, account_id)
                 if item.status == ItemStatus.PROCESSING.value:
                     raise QueueError(
                         "item_processing",
@@ -886,17 +1179,25 @@ class QueueService:
                     session,
                     "item_retried",
                     f"Returned {self._item_label(item)} to pending.",
+                    account_id=account_id,
                     queue_id=queue.id,
                     queue_item_id=item.id,
                     details={"item_id": item.id, "previous_status": previous},
                 )
                 await session.commit()
-                return await self._state(session)
+                return await self._state(session, account_id)
 
-    async def remove_item(self, item_id: int) -> QueueState:
+    async def remove_item(
+        self,
+        item_id: int,
+        *,
+        account_id: int | None = None,
+    ) -> QueueState:
         async with self._lock:
             async with self._session_factory() as session:
-                queue, item = await self._require_item(session, item_id)
+                if account_id is not None:
+                    await require_account(session, account_id, writable=True)
+                queue, item = await self._require_item(session, item_id, account_id)
                 if item.status == ItemStatus.PROCESSING.value:
                     raise QueueError(
                         "item_processing",
@@ -924,19 +1225,29 @@ class QueueService:
                     session,
                     "item_removed",
                     f"Removed {label} from the queue.",
+                    account_id=account_id,
                     queue_id=queue.id,
                     queue_item_id=None,
                     details={"item_id": item_id, "previous_status": previous},
                 )
                 await session.commit()
-                return await self._state(session)
+                return await self._state(session, account_id)
 
-    async def clear_completed(self) -> ClearCompletedResult:
+    async def clear_completed(
+        self,
+        *,
+        account_id: int | None = None,
+    ) -> ClearCompletedResult:
         async with self._lock:
             async with self._session_factory() as session:
-                queue = await self._load_queue(session)
+                if account_id is not None:
+                    await require_account(session, account_id, writable=True)
+                queue = await self._load_queue(session, account_id)
                 if queue is None:
-                    return ClearCompletedResult(removed=0, state=await self._state(session))
+                    return ClearCompletedResult(
+                        removed=0,
+                        state=await self._state(session, account_id),
+                    )
                 items = list(
                     (
                         await session.execute(
@@ -950,7 +1261,10 @@ class QueueService:
                     .all()
                 )
                 if not items:
-                    return ClearCompletedResult(removed=0, state=await self._state(session))
+                    return ClearCompletedResult(
+                        removed=0,
+                        state=await self._state(session, account_id),
+                    )
 
                 removed = len(items)
                 for item in items:
@@ -972,12 +1286,16 @@ class QueueService:
                     session,
                     "completed_cleared",
                     f"Cleared {removed} finished link(s) from the queue.",
+                    account_id=queue.account_id,
                     queue_id=queue.id,
                     details={"removed": removed},
                 )
                 await session.commit()
                 logger.info("Queue finished items cleared (removed=%s)", removed)
-                return ClearCompletedResult(removed=removed, state=await self._state(session))
+                return ClearCompletedResult(
+                    removed=removed,
+                    state=await self._state(session, account_id),
+                )
 
     # ---------------------------------------------------------- app lifecycle
 
@@ -1005,6 +1323,7 @@ class QueueService:
                     .all()
                 )
                 for item in processing:
+                    owner_queue = await session.get(Queue, item.queue_id)
                     item.status = ItemStatus.PENDING.value
                     item.error_code = None
                     item.error_message = None
@@ -1018,6 +1337,7 @@ class QueueService:
                             f"Returned {self._safe_label(item)} to pending after the app "
                             "stopped while it was processing."
                         ),
+                        account_id=owner_queue.account_id if owner_queue else None,
                         queue_id=item.queue_id,
                         queue_item_id=item.id,
                         details={"item_id": item.id, "previous_status": "processing"},
@@ -1042,6 +1362,7 @@ class QueueService:
                         session,
                         "queue_recovered",
                         "Queue paused after an unexpected restart. Resume when you are ready.",
+                        account_id=queue.account_id,
                         queue_id=queue.id,
                         details={"previous_status": "running"},
                     )
@@ -1078,6 +1399,7 @@ class QueueService:
                         session,
                         "queue_paused_on_shutdown",
                         "Queue paused because TeleJoin Manager closed.",
+                        account_id=queue.account_id,
                         queue_id=queue.id,
                         details={"previous_status": "running"},
                     )
@@ -1096,128 +1418,158 @@ class QueueService:
         now_utc = _aware(now) or _utcnow()
         async with self._lock:
             async with self._session_factory() as session:
-                queue = await self._load_queue(session)
-                if queue is None or queue.status != QueueStatus.RUNNING.value:
+                running = list(
+                    (
+                        await session.execute(
+                            select(Queue)
+                            .where(Queue.status == QueueStatus.RUNNING.value)
+                            .order_by(Queue.id.asc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if not running:
                     return WorkerStep(kind="idle")
 
-                item = (
-                    await session.execute(
-                        select(QueueItem)
-                        .where(
-                            QueueItem.queue_id == queue.id,
-                            QueueItem.status.in_(
-                                (
-                                    ItemStatus.PENDING.value,
-                                    ItemStatus.RATE_LIMITED.value,
-                                )
-                            ),
-                        )
-                        .order_by(QueueItem.position.asc(), QueueItem.id.asc())
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-
-                if item is None:
-                    processing = int(
-                        (
-                            await session.execute(
-                                select(func.count())
-                                .select_from(QueueItem)
-                                .where(
-                                    QueueItem.queue_id == queue.id,
-                                    QueueItem.status == ItemStatus.PROCESSING.value,
-                                )
+                wait_candidates: list[float] = []
+                completed_any = False
+                for queue in running:
+                    item = (
+                        await session.execute(
+                            select(QueueItem)
+                            .where(
+                                QueueItem.queue_id == queue.id,
+                                QueueItem.status.in_(
+                                    (
+                                        ItemStatus.PENDING.value,
+                                        ItemStatus.RATE_LIMITED.value,
+                                    )
+                                ),
                             )
-                        ).scalar_one()
-                    )
-                    if processing > 0:
-                        return WorkerStep(kind="wait", wait_seconds=1.0)
-                    total = int(
-                        (
-                            await session.execute(
-                                select(func.count())
-                                .select_from(QueueItem)
-                                .where(QueueItem.queue_id == queue.id)
-                            )
-                        ).scalar_one()
-                    )
-                    queue.status = QueueStatus.COMPLETED.value
-                    queue.completed_at = now_utc
-                    queue.paused_at = None
-                    queue.updated_at = now_utc
-                    self._log(
-                        session,
-                        "queue_completed",
-                        f"Queue completed. {total} link(s) finished.",
-                        queue_id=queue.id,
-                        details={"total": total},
-                    )
-                    await session.commit()
-                    logger.info("Queue completed (queue_id=%s, total=%s)", queue.id, total)
-                    return WorkerStep(kind="complete")
-
-                if item.status == ItemStatus.RATE_LIMITED.value:
-                    due = _aware(item.retry_at)
-                    if due is not None and due > now_utc:
-                        delay = max(0.01, (due - now_utc).total_seconds())
-                        return WorkerStep(kind="wait", wait_seconds=delay)
-
-                invite_url: str | None = None
-                if item.link_type == LinkType.PRIVATE_INVITE.value:
-                    encrypted = item.invite_url_encrypted
-                    try:
-                        if not encrypted:
-                            raise SecretStorageError("Private invitation is missing")
-                        invite_url = self._cipher.decrypt(
-                            encrypted,
-                            purpose=INVITE_URL_PURPOSE,
+                            .order_by(QueueItem.position.asc(), QueueItem.id.asc())
+                            .limit(1)
                         )
-                    except SecretStorageError:
-                        item.status = ItemStatus.FAILED.value
-                        item.error_code = "storage_error"
-                        item.error_message = (
-                            "The private invitation could not be read from secure storage."
+                    ).scalar_one_or_none()
+
+                    if item is None:
+                        processing = int(
+                            (
+                                await session.execute(
+                                    select(func.count())
+                                    .select_from(QueueItem)
+                                    .where(
+                                        QueueItem.queue_id == queue.id,
+                                        QueueItem.status == ItemStatus.PROCESSING.value,
+                                    )
+                                )
+                            ).scalar_one()
                         )
-                        item.attempt_count = int(item.attempt_count or 0) + 1
-                        item.retry_at = None
-                        item.processed_at = now_utc
-                        item.updated_at = now_utc
+                        if processing > 0:
+                            wait_candidates.append(1.0)
+                            continue
+                        total = int(
+                            (
+                                await session.execute(
+                                    select(func.count())
+                                    .select_from(QueueItem)
+                                    .where(QueueItem.queue_id == queue.id)
+                                )
+                            ).scalar_one()
+                        )
+                        queue.status = QueueStatus.COMPLETED.value
+                        queue.completed_at = now_utc
+                        queue.paused_at = None
+                        queue.updated_at = now_utc
                         self._log(
                             session,
-                            "item_failed",
-                            "Failed to join private invite: Secure storage could not be read.",
+                            "queue_completed",
+                            f"Queue completed. {total} link(s) finished.",
+                            account_id=queue.account_id,
                             queue_id=queue.id,
-                            queue_item_id=item.id,
-                            details={
-                                "item_id": item.id,
-                                "status": "failed",
-                                "error_code": "storage_error",
-                            },
+                            details={"total": total},
                         )
                         await session.commit()
-                        logger.warning(
-                            "Queue item private invitation could not be decrypted (item_id=%s)",
-                            item.id,
+                        logger.info(
+                            "Queue completed (queue_id=%s, total=%s)",
+                            queue.id,
+                            total,
                         )
-                        return WorkerStep(kind="continue")
+                        completed_any = True
+                        continue
 
-                claim = WorkerClaim(
-                    queue_id=queue.id,
-                    item_id=item.id,
-                    position=item.position,
-                    link_type=item.link_type,
-                    public_username=item.public_username,
-                    invite_url=invite_url,
-                )
-                item.status = ItemStatus.PROCESSING.value
-                item.attempt_count = int(item.attempt_count or 0) + 1
-                item.error_code = None
-                item.error_message = None
-                item.retry_at = None
-                item.processed_at = None
-                item.updated_at = now_utc
-                await session.commit()
-                return WorkerStep(kind="process", claim=claim)
+                    if item.status == ItemStatus.RATE_LIMITED.value:
+                        due = _aware(item.retry_at)
+                        if due is not None and due > now_utc:
+                            delay = max(0.01, (due - now_utc).total_seconds())
+                            wait_candidates.append(delay)
+                            continue
+
+                    invite_url: str | None = None
+                    if item.link_type == LinkType.PRIVATE_INVITE.value:
+                        encrypted = item.invite_url_encrypted
+                        try:
+                            if not encrypted:
+                                raise SecretStorageError("Private invitation is missing")
+                            invite_url = self._cipher.decrypt(
+                                encrypted,
+                                purpose=INVITE_URL_PURPOSE,
+                            )
+                        except SecretStorageError:
+                            item.status = ItemStatus.FAILED.value
+                            item.error_code = "storage_error"
+                            item.error_message = (
+                                "The private invitation could not be read from secure storage."
+                            )
+                            item.attempt_count = int(item.attempt_count or 0) + 1
+                            item.retry_at = None
+                            item.processed_at = now_utc
+                            item.updated_at = now_utc
+                            self._log(
+                                session,
+                                "item_failed",
+                                "Failed to join private invite: Secure storage could not be read.",
+                                account_id=queue.account_id,
+                                queue_id=queue.id,
+                                queue_item_id=item.id,
+                                details={
+                                    "item_id": item.id,
+                                    "status": "failed",
+                                    "error_code": "storage_error",
+                                },
+                            )
+                            await session.commit()
+                            logger.warning(
+                                "Queue item private invitation could not be decrypted "
+                                "(item_id=%s)",
+                                item.id,
+                            )
+                            return WorkerStep(kind="continue")
+
+                    claim = WorkerClaim(
+                        queue_id=queue.id,
+                        item_id=item.id,
+                        position=item.position,
+                        link_type=item.link_type,
+                        public_username=item.public_username,
+                        invite_url=invite_url,
+                        account_id=queue.account_id,
+                    )
+                    item.status = ItemStatus.PROCESSING.value
+                    item.attempt_count = int(item.attempt_count or 0) + 1
+                    item.error_code = None
+                    item.error_message = None
+                    item.retry_at = None
+                    item.processed_at = None
+                    item.updated_at = now_utc
+                    await session.commit()
+                    return WorkerStep(kind="process", claim=claim)
+
+                if wait_candidates:
+                    return WorkerStep(kind="wait", wait_seconds=min(wait_candidates))
+                if completed_any:
+                    return WorkerStep(kind="complete")
+                return WorkerStep(kind="idle")
 
     async def release_claim(self, claim: WorkerClaim, *, now: datetime) -> bool:
         """Return an unstarted claim to ``pending`` after a clean stop.
@@ -1265,8 +1617,14 @@ class QueueService:
             async with self._session_factory() as session:
                 queue = await session.get(Queue, claim.queue_id)
                 item = await session.get(QueueItem, claim.item_id)
-                if queue is None or item is None or item.queue_id != queue.id:
+                if (
+                    queue is None
+                    or item is None
+                    or item.queue_id != queue.id
+                    or queue.account_id != claim.account_id
+                ):
                     return WorkerOutcomeResult(recorded=False)
+                account_id = queue.account_id
 
                 label = self._safe_label(item)
                 item.status = status
@@ -1291,6 +1649,7 @@ class QueueService:
                         session,
                         "item_rate_limited",
                         f"Telegram asked to wait {seconds} seconds before retrying {label}.",
+                        account_id=account_id,
                         queue_id=queue.id,
                         queue_item_id=item.id,
                         details={
@@ -1311,6 +1670,7 @@ class QueueService:
                         session,
                         event_type,
                         message,
+                        account_id=account_id,
                         queue_id=queue.id,
                         queue_item_id=item.id,
                         details=details,
@@ -1339,6 +1699,7 @@ class QueueService:
                             session,
                             "queue_paused",
                             message,
+                            account_id=account_id,
                             queue_id=queue.id,
                             details={"reason": reason},
                         )
@@ -1380,6 +1741,7 @@ class QueueService:
                             session,
                             "queue_completed",
                             f"Queue completed. {total} link(s) finished.",
+                            account_id=account_id,
                             queue_id=queue.id,
                             details={"total": total},
                         )
@@ -1422,11 +1784,20 @@ class QueueService:
     # --------------------------------------------------------------- internals
 
     @staticmethod
+    def _account_condition(account_id: int | None) -> Any:
+        if account_id is None:
+            return ActivityLog.account_id.is_(None)
+        return ActivityLog.account_id == account_id
+
+    @classmethod
     def _history_conditions(
+        cls,
         query: str | None,
         event_type: str | None,
+        *,
+        account_id: int | None = None,
     ) -> list[Any]:
-        conditions: list[Any] = []
+        conditions: list[Any] = [cls._account_condition(account_id)]
         search = (query or "").strip()
         if search:
             escaped = (
@@ -1453,40 +1824,22 @@ class QueueService:
 
     @staticmethod
     def _fingerprint(canonical: str, key: bytes) -> str:
-        return hmac.new(
-            key,
-            FINGERPRINT_DOMAIN + canonical.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
+        return link_fingerprint(canonical, key)
 
     async def _fingerprint_key(self, session: AsyncSession) -> bytes:
-        """Return the HMAC key without ever replacing a missing key over data.
+        """Return the shared HMAC key without replacing a missing key over data."""
 
-        The key is created lazily on the first protected write. If any queue
-        item or encrypted Telegram artifact already exists, a missing key file
-        is treated as an error rather than silently generating a new key.
-        """
-
-        if self._key_store.exists():
-            return self._key_store.get()
-        existing_items = int(
-            (await session.execute(select(func.count()).select_from(QueueItem))).scalar_one()
-        )
-        if (
-            existing_items > 0
-            or self._settings.telegram_session_path.exists()
-            or self._settings.telegram_credentials_path.exists()
-        ):
-            raise SecretStorageError("Protected key file is missing")
-        return self._key_store.get_or_create()
+        return await get_fingerprint_key(self._settings, self._key_store, session)
 
     async def _review_tokens(
         self,
         session: AsyncSession,
         tokens: list[str],
+        *,
+        account_id: int | None = None,
     ) -> list[_ReviewedToken]:
         key = await self._fingerprint_key(session)
-        queue = await self._load_queue(session)
+        queue = await self._load_queue(session, account_id)
         existing: set[str] = set()
         if queue is not None:
             existing = set(
@@ -1545,6 +1898,171 @@ class QueueService:
             reviewed.append(_ReviewedToken(entry=entry, parsed=parsed, fingerprint=fingerprint))
         return reviewed
 
+    async def _classify_queue_batch(
+        self,
+        session: AsyncSession,
+        account_id: int,
+        link_ids: list[int],
+    ) -> tuple[list[QueueBatchEntry], dict[int, CollectedLink]]:
+        """Classify owned collected links for intelligent batch queueing."""
+
+        requested: list[int] = []
+        for raw_id in link_ids:
+            try:
+                link_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if link_id <= 0:
+                continue
+            requested.append(link_id)
+
+        links_by_id: dict[int, CollectedLink] = {}
+        if requested:
+            rows = (
+                await session.execute(
+                    select(CollectedLink).where(
+                        CollectedLink.account_id == account_id,
+                        CollectedLink.id.in_(requested),
+                        CollectedLink.removed_at.is_(None),
+                    )
+                )
+            ).scalars()
+            links_by_id = {int(link.id): link for link in rows}
+
+        queue = await self._load_queue(session, account_id)
+        queued_fingerprints: set[str] = set()
+        if queue is not None:
+            queued_fingerprints = set(
+                (
+                    await session.execute(
+                        select(QueueItem.fingerprint).where(QueueItem.queue_id == queue.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        entries: list[QueueBatchEntry] = []
+        seen_fingerprints: set[str] = set()
+        for link_id in requested:
+            link = links_by_id.get(link_id)
+            if link is None:
+                entries.append(
+                    QueueBatchEntry(
+                        link_id=link_id,
+                        display=None,
+                        link_type=None,
+                        status=None,
+                        effective_status=None,
+                        access_requirement=None,
+                        outcome="missing",
+                        eligible=False,
+                        requires_approval=False,
+                        needs_validation=False,
+                    )
+                )
+                continue
+            effective = link.manual_override_status or link.status
+            requires_approval = link.access_requirement == AccessRequirement.APPROVAL_REQUIRED.value
+            needs_validation = effective == CollectedLinkStatus.PENDING_VALIDATION.value
+            already_seen = link.fingerprint in seen_fingerprints
+            already_queued = link.fingerprint in queued_fingerprints
+            seen_fingerprints.add(link.fingerprint)
+
+            outcome: str
+            eligible = False
+            if already_seen:
+                outcome = "duplicate_batch"
+            elif already_queued:
+                outcome = "duplicate_queue"
+            elif effective == CollectedLinkStatus.ALREADY_MEMBER.value:
+                outcome = "already_member"
+            elif effective == CollectedLinkStatus.INVALID.value:
+                outcome = "invalid"
+            elif effective == CollectedLinkStatus.EXPIRED.value:
+                outcome = "expired"
+            elif effective == CollectedLinkStatus.PENDING_VALIDATION.value:
+                outcome = "needs_validation"
+            elif effective in {
+                CollectedLinkStatus.FAILED.value,
+                CollectedLinkStatus.RATE_LIMITED.value,
+            }:
+                outcome = "unavailable"
+            elif effective == CollectedLinkStatus.ACTIVE.value:
+                if requires_approval:
+                    outcome = "approval_required"
+                else:
+                    outcome = "eligible"
+                eligible = True
+            elif effective in {
+                CollectedLinkStatus.APPROVAL_PENDING.value,
+                CollectedLinkStatus.JOINED.value,
+            }:
+                outcome = "already_queued"
+            else:
+                outcome = "needs_validation"
+
+            entries.append(
+                QueueBatchEntry(
+                    link_id=link_id,
+                    display=self._link_label(link),
+                    link_type=link.link_type,
+                    status=link.status,
+                    effective_status=effective,
+                    access_requirement=link.access_requirement,
+                    outcome=outcome,
+                    eligible=eligible,
+                    requires_approval=requires_approval and eligible,
+                    needs_validation=needs_validation,
+                )
+            )
+        return entries, links_by_id
+
+    @staticmethod
+    def _batch_summary(entries: list[QueueBatchEntry]) -> dict[str, int]:
+        summary = {
+            "total": len(entries),
+            "eligible": 0,
+            "added": 0,
+            "approval_required": 0,
+            "already_member": 0,
+            "invalid": 0,
+            "expired": 0,
+            "unavailable": 0,
+            "needs_validation": 0,
+            "duplicate_batch": 0,
+            "duplicate_queue": 0,
+            "missing": 0,
+            "already_queued": 0,
+        }
+        for entry in entries:
+            if entry.eligible:
+                summary["eligible"] += 1
+                if entry.requires_approval:
+                    summary["approval_required"] += 1
+            if entry.added:
+                summary["added"] += 1
+            if entry.outcome in summary and not entry.eligible:
+                summary[entry.outcome] += 1
+            elif entry.outcome == "already_queued":
+                summary["already_queued"] += 1
+        return summary
+
+    def _link_label(self, link: CollectedLink) -> str:
+        if link.link_type == LinkType.PUBLIC_USERNAME.value and link.public_username:
+            return f"t.me/{link.public_username}"
+        if link.invite_url_encrypted:
+            try:
+                secret_url = self._cipher.decrypt(
+                    link.invite_url_encrypted,
+                    purpose=INVITE_URL_PURPOSE,
+                )
+                suffix = secret_url[-4:] if len(secret_url) >= 4 else ""
+                return f"t.me/+••••{suffix}"
+            except SecretStorageError:
+                return "private invite"
+        return "private invite"
+
     @staticmethod
     def _complete_empty_queue(queue: Queue, now: datetime) -> None:
         """Mark a queue completed when its last item is gone.
@@ -1598,13 +2116,25 @@ class QueueService:
                 summary[entry.status] += 1
         return summary
 
-    async def _load_queue(self, session: AsyncSession) -> Queue | None:
+    async def _load_queue(
+        self,
+        session: AsyncSession,
+        account_id: int | None = None,
+    ) -> Queue | None:
+        if account_id is None:
+            statement = select(Queue).where(Queue.account_id.is_(None))
+        else:
+            statement = select(Queue).where(Queue.account_id == account_id)
         return (
-            await session.execute(select(Queue).order_by(Queue.id.asc()).limit(1))
+            await session.execute(statement.order_by(Queue.id.asc()).limit(1))
         ).scalar_one_or_none()
 
-    async def _require_queue(self, session: AsyncSession) -> Queue:
-        queue = await self._load_queue(session)
+    async def _require_queue(
+        self,
+        session: AsyncSession,
+        account_id: int | None = None,
+    ) -> Queue:
+        queue = await self._load_queue(session, account_id)
         if queue is None:
             raise QueueError(
                 "queue_empty",
@@ -1618,8 +2148,9 @@ class QueueService:
         self,
         session: AsyncSession,
         item_id: int,
+        account_id: int | None = None,
     ) -> tuple[Queue, QueueItem]:
-        queue = await self._require_queue(session)
+        queue = await self._require_queue(session, account_id)
         item = await session.get(QueueItem, item_id)
         if item is None or item.queue_id != queue.id:
             raise QueueError(
@@ -1630,8 +2161,12 @@ class QueueService:
             )
         return queue, item
 
-    async def _state(self, session: AsyncSession) -> QueueState:
-        queue = await self._load_queue(session)
+    async def _state(
+        self,
+        session: AsyncSession,
+        account_id: int | None = None,
+    ) -> QueueState:
+        queue = await self._load_queue(session, account_id)
         counts = _empty_counts()
         if queue is None:
             return QueueState(queue=None, items=[], counts=counts, total=0)
@@ -1674,6 +2209,9 @@ class QueueService:
                     created_at=_aware(item.created_at) or item.created_at,
                     updated_at=_aware(item.updated_at) or item.updated_at,
                     processed_at=_aware(item.processed_at),
+                    collected_link_id=item.collected_link_id,
+                    batch_number=item.batch_number,
+                    batch_position=item.batch_position,
                 )
             )
         info = QueueInfo(
@@ -1686,6 +2224,7 @@ class QueueService:
             paused_at=_aware(queue.paused_at),
             stopped_at=_aware(queue.stopped_at),
             completed_at=_aware(queue.completed_at),
+            account_id=queue.account_id,
         )
         return QueueState(queue=info, items=snapshots, counts=counts, total=len(snapshots))
 
@@ -1727,6 +2266,7 @@ class QueueService:
             message=row.message,
             details=details,
             created_at=_aware(row.created_at) or row.created_at,
+            account_id=row.account_id,
         )
 
     @staticmethod
@@ -1735,6 +2275,7 @@ class QueueService:
         event_type: str,
         message: str,
         *,
+        account_id: int | None = None,
         queue_id: int | None = None,
         queue_item_id: int | None = None,
         details: dict[str, Any] | None = None,
@@ -1744,6 +2285,7 @@ class QueueService:
                 event_type=event_type,
                 queue_id=queue_id,
                 queue_item_id=queue_item_id,
+                account_id=account_id,
                 message=message,
                 details_json=(
                     json.dumps(details, separators=(",", ":"), sort_keys=True)

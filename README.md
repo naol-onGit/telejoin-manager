@@ -2,14 +2,14 @@
 
 TeleJoin Manager is a local-first Windows desktop application for collecting, validating, and processing Telegram group and channel invitation links. It is designed for non-technical users: install `TeleJoin-Manager-Setup.exe`, connect a Telegram account, paste links, review them, and manage a persistent joining queue and history.
 
-> **Status:** Milestone 9 of 9 is implemented; the final clean-machine/Windows Sandbox validation remains a manual gate. The desktop app can sign in to your own Telegram account with a phone number, login code, and optional two-step verification password. The Telethon session and API credentials are stored encrypted with AES-256-GCM under a Windows DPAPI-wrapped key. You can paste up to 50 Telegram links at a time, review validation and duplicate results, add them to a persistent local queue, and run a sequential Telethon join worker after an explicit confirmation. The worker resolves public usernames and private invitations, verifies membership before reporting `joined`, schedules `FloodWait` retries, pauses safely on revoked sessions or connection failures, and lets an active Telegram call finish before pausing, stopping, or shutting down. The queue can be paused, resumed, stopped, retried, and cleared item by item. Private invite links are encrypted at rest, always displayed masked, and never written to logs. The dashboard shows local queue and activity analytics, history supports search, event-type filters, and confirmed CSV export, queue results can be exported to CSV after a plaintext-link warning, and Settings lets you choose the theme, control native Windows notifications, and (with a separate confirmation) delete all local data. Activity history is paginated and local. Milestone 8 added a security hardening pass and a full-stack end-to-end test: loopback request-body limits, stricter host/header/schema validation, invite-pattern log redaction, renderer session network blocking, strengthened data-directory reset validation, and a real Electron + backend E2E scenario covering IPC, UI navigation, confirmation gates, secret leakage, and clean shutdown. Milestone 9 packages the app for Windows: the Python backend is bundled with PyInstaller as `telejoin-backend.exe` (one-directory, with migrations and CA certificates), and electron-builder + NSIS produce `TeleJoin-Manager-Setup.exe` with a SHA-256 checksum. The assisted installer performs a per-user install without administrator rights, creates Start Menu and optional desktop shortcuts, preserves `%LOCALAPPDATA%\TeleJoinManager\` across upgrades and uninstall, and includes an uninstaller and launch-after-install option. End users do not install Python, Node.js, or a database.
+> **Status:** Milestone 9 of 9 is implemented; the final clean-machine/Windows Sandbox validation remains a manual gate. **V2 multi-account upgrade (in progress):** the backend foundation is complete through Phase 2C — schema/migration/backup (2A), app-level Telegram credentials and multi-account lifecycle/sessions (2B), and account-scoped collected links, intelligent batch queueing, scoped history/dashboard/exports, and multi-account sequential worker (2C). V2 desktop pages and Electron IPC/preload wiring are the next slice; the V1 desktop UI continues to work against the V1-compatible endpoints. The desktop app can sign in to your own Telegram account with a phone number, login code, and optional two-step verification password. The Telethon session and API credentials are stored encrypted with AES-256-GCM under a Windows DPAPI-wrapped key. You can paste up to 50 Telegram links at a time, review validation and duplicate results, add them to a persistent local queue, and run a sequential Telethon join worker after an explicit confirmation. The worker resolves public usernames and private invitations, verifies membership before reporting `joined`, schedules `FloodWait` retries, pauses safely on revoked sessions or connection failures, and lets an active Telegram call finish before pausing, stopping, or shutting down. The queue can be paused, resumed, stopped, retried, and cleared item by item. Private invite links are encrypted at rest, always displayed masked, and never written to logs. The dashboard shows local queue and activity analytics, history supports search, event-type filters, and confirmed CSV export, queue results can be exported to CSV after a plaintext-link warning, and Settings lets you choose the theme, control native Windows notifications, and (with a separate confirmation) delete all local data. Activity history is paginated and local. Milestone 8 added a security hardening pass and a full-stack end-to-end test: loopback request-body limits, stricter host/header/schema validation, invite-pattern log redaction, renderer session network blocking, strengthened data-directory reset validation, and a real Electron + backend E2E scenario covering IPC, UI navigation, confirmation gates, secret leakage, and clean shutdown. Milestone 9 packages the app for Windows: the Python backend is bundled with PyInstaller as `telejoin-backend.exe` (one-directory, with migrations and CA certificates), and electron-builder + NSIS produce `TeleJoin-Manager-Setup.exe` with a SHA-256 checksum. The assisted installer performs a per-user install without administrator rights, creates Start Menu and optional desktop shortcuts, preserves `%LOCALAPPDATA%\TeleJoinManager\` across upgrades and uninstall, and includes an uninstaller and launch-after-install option. End users do not install Python, Node.js, or a database.
 
 ## Product direction
 
 - **Desktop:** Electron main process, secure preload bridge, and a React + TypeScript + Tailwind CSS interface.
 - **Local backend:** Python + FastAPI + SQLAlchemy, packaged as `telejoin-backend.exe` with PyInstaller.
 - **Database:** SQLite stored under `%LOCALAPPDATA%\TeleJoinManager\`.
-- **Telegram:** Telethon using the user's own authenticated Telegram account, with explicit confirmation and strict rate-limit compliance.
+- **Telegram:** Telethon using the user's own authenticated Telegram accounts (V2 supports multiple independent accounts with isolated sessions and data), with explicit confirmation and strict rate-limit compliance.
 - **Distribution:** Windows installer built with electron-builder and NSIS. End users never install Python, Node.js, or a database.
 
 ### Telegram account risk
@@ -17,9 +17,9 @@ TeleJoin Manager is a local-first Windows desktop application for collecting, va
 Telethon uses Telegram's client API, not the Bot API. Automated joining can trigger Telegram's anti-spam systems and may lead to rate limits, restrictions, or account bans. This application therefore:
 
 - asks for explicit confirmation before starting a queue;
-- uses one sequential worker and never auto-starts a saved queue;
-- respects `FloodWait` and records rate-limited items with a retry time;
-- never uses parallel flooding, proxy rotation, multiple accounts, or any other limit bypass;
+- uses one sequential worker (one queue item at a time across accounts) and never auto-starts a saved queue;
+- respects `FloodWait` and records rate-limited items with a retry time; a rate-limited item blocks later items of that account's queue but not another account's ready queue;
+- supports multiple independent accounts with isolated sessions, links, queues, and history, but never runs parallel joining, never uses proxy rotation, and never bypasses rate limits;
 - reports `joined` only when Telegram confirms it or the application verifies membership.
 
 ## Architecture at a glance
@@ -68,7 +68,7 @@ npm start
 `npm start` compiles the Electron main/preload code to `dist-electron\`, builds the React renderer to `frontend\dist\`, and opens the desktop window. What you should see:
 
 1. A short loading screen while the local backend starts.
-2. A dashboard showing real backend status: version `0.1.0`, schema revision `0001_initial`, a healthy database, the loopback port, the data/log folders, your Telegram connection state, and local analytics (queue totals, finished/successful counts and success rate, items needing attention, pending items, 7-day processed/joined/event totals, history total, last activity, and the 5 most recent events).
+2. A dashboard showing real backend status: version `0.1.0`, schema revision `0002_v2_account_ownership`, a healthy database, the loopback port, the data/log folders, your Telegram connection state, and local analytics (queue totals, finished/successful counts and success rate, items needing attention, pending items, 7-day processed/joined/event totals, history total, last activity, and the 5 most recent events).
 3. A **Telegram account** page with a sign-in wizard: Telegram API ID/API hash, phone number in international format, the login code, and — only if enabled on your account — your two-step verification password.
 4. After sign-in: masked phone, username, connected/last-verified times, **Verify connection**, and **Disconnect** (revokes the Telegram session and deletes the encrypted local session file).
 5. An **Add links** page: paste up to 50 public usernames, post links, private invites, or `tg://` links; review each entry's validation and duplicate status; then add the valid, non-duplicate links to the queue.
@@ -157,7 +157,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:<PORT>/api/v1/health' -Headers $headers
 Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:<PORT>/api/v1/system/shutdown' -Headers $headers
 ```
 
-Expected health result: `status = ok`, `schema_revision = 0001_initial`. The backend writes only to `backend\.devdata\` (ignored by Git) in this mode. See [docs/backend.md](docs/backend.md) for the startup handshake, API, schema, logging, backups, debugging, and the Electron-style stdin test.
+Expected health result: `status = ok`, `schema_revision = 0002_v2_account_ownership`. The backend writes only to `backend\.devdata\` (ignored by Git) in this mode. See [docs/backend.md](docs/backend.md) for the startup handshake, API, schema, logging, backups, debugging, and the Electron-style stdin test.
 
 ## Repository layout
 
@@ -175,6 +175,16 @@ telejoin-manager/
 ```
 
 Build outputs (`dist-electron/`, `frontend/dist/`, `backend/build/`, `release/`, `node_modules/`) and runtime data are ignored by Git. `installer/` holds the generated icon and custom NSIS script; `backend/telejoin-backend.spec` and `electron-builder.yml` define the release packaging.
+
+## V2 multi-account upgrade status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 2A | Account-ownership schema, V1→V2 migration/backfill, pinned pre-V2 backup and recovery, per-account settings/collected links foundation | Complete |
+| 2B | App-level encrypted Telegram API credentials, multi-account sign-in/verify/disconnect/soft-remove, isolated encrypted session files, legacy read-only account | Complete |
+| 2C | Account-scoped collected-link library (extract/add/validate/override/soft-remove/main-process copy), intelligent batch queue preview/add, scoped queue lifecycle/history/dashboard/exports, V1-compatible route resolution, multi-account sequential worker | Complete (backend) |
+| Next | V2 desktop pages and Electron main/preload IPC integration | Not started |
+| Final | V2 installer/docs/packaging verification | Pending |
 
 ## Milestones
 
@@ -233,8 +243,9 @@ git check-ignore -v --no-index .env database/telejoin.db sessions/telegram.sessi
 - Desktop build output (`dist-electron\`, `frontend\dist\`) is regenerated by `npm run build` and ignored by Git.
 - The backend binds only `127.0.0.1` on an ephemeral port, requires the per-launch `X-TeleJoin-Token` passed over stdin, rejects request bodies over 1 MiB, rejects unknown request fields, and returns no-store/CSP/frame/permission security headers. The production renderer CSP uses `connect-src 'none'` and Electron main additionally cancels all renderer HTTP(S)/WebSocket requests. See [docs/security.md](docs/security.md).
 - Telegram session files, login codes, two-step passwords, API tokens, API hashes, private keys, databases, and CSV exports must never be committed.
-- The Telegram session (`sessions\telegram.session.enc`) and API credentials (`config\telegram_credentials.enc`) are encrypted at rest with AES-256-GCM using a random key that is wrapped with Windows DPAPI and stored at `config\session.key`. Only the current Windows user profile can unwrap it. A missing key is never silently regenerated over existing encrypted data.
-- The database stores only a masked phone number and public profile fields for the account; the full phone number and session string are never written to SQLite or logs.
+- Telegram session files (`sessions\telegram.session.enc` for the migrated/first account and `sessions\account-<id>.session.enc` for additional accounts) and app-level API credentials (`config\telegram_credentials.enc`) are encrypted at rest with AES-256-GCM using a random key that is wrapped with Windows DPAPI and stored at `config\session.key`. Only the current Windows user profile can unwrap it. A missing key is never silently regenerated over existing encrypted data.
+- The database stores only a masked phone number and public profile fields for each account; the full phone number and session string are never written to SQLite or logs.
+- V2 account data is isolated in the backend: collected links, queues, history, dashboard analytics, settings, and exports are scoped to their owning account. The hidden `legacy_v1` owner is readable/exportable but read-only; ownership is enforced on every mutation. V2 routes live under `/api/v1/accounts/{account_id}/...`, while V1 routes remain compatible and resolve to the primary real account or legacy/unscoped owner.
 - Private invite links in the queue are encrypted with the same DPAPI-wrapped key (AES-256-GCM, purpose `queue-invite-url`) and are never returned in plaintext by the regular queue API. Duplicate detection uses a keyed HMAC-SHA256 fingerprint of the normalized link, so invite codes are not stored in plaintext for comparison either. The UI and logs show only masked values such as `t.me/+••••3456`.
 - CSV export is always explicit and always plaintext: history export asks for confirmation and contains no invite secrets; queue export asks for confirmation with a warning and includes decrypted private invitation links by design. Exports are written only through the main-process save dialog, are capped at 10,000 rows (reported as truncated), and prefix spreadsheet formula characters with `'`. Exported CSV files must never be committed to Git.
 - Settings (theme and notification preferences) are stored as one validated JSON row in the existing `app_settings` table and default safely when missing or invalid.

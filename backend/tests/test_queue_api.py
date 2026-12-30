@@ -138,10 +138,12 @@ def mark_telegram_connected(api) -> None:
         (
             "INSERT OR REPLACE INTO telegram_account "
             "(id, telegram_user_id, username, display_name, phone_masked, session_file, "
-            "is_authorized, connected_at, last_verified_at, created_at, updated_at) "
+            "is_authorized, account_kind, connection_status, connected_at, "
+            "last_verified_at, created_at, updated_at) "
             "VALUES (1, 123456, 'alice', 'Alice Example', '+14***23', 'telegram.session.enc', "
-            "1, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', "
-            "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+            "1, 'telegram', 'connected', '2026-01-01T00:00:00+00:00', "
+            "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', "
+            "'2026-01-01T00:00:00+00:00')"
         ),
     )
 
@@ -818,8 +820,10 @@ def test_clean_shutdown_pauses_running_queue_and_records_event(make_settings) ->
         db_execute(
             settings,
             "INSERT OR REPLACE INTO telegram_account "
-            "(id, telegram_user_id, display_name, is_authorized, created_at, updated_at) "
-            "VALUES (1, 123, 'Alice', 1, '2026-01-01', '2026-01-01')",
+            "(id, telegram_user_id, display_name, is_authorized, account_kind, "
+            "connection_status, created_at, updated_at) "
+            "VALUES (1, 123, 'Alice', 1, 'telegram', 'connected', "
+            "'2026-01-01', '2026-01-01')",
         )
         started = client.post(
             "/api/v1/queue/start", json={"confirmed": True}, headers=headers

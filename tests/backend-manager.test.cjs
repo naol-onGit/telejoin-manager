@@ -181,7 +181,7 @@ describe("BackendManager with the real Python backend", () => {
 
       assert.equal(state.phase, "ready", `failure: ${JSON.stringify(state.failure)}`);
       assert.equal(state.version, "0.1.0");
-      assert.equal(state.schemaRevision, "0001_initial");
+      assert.equal(state.schemaRevision, "0002_v2_account_ownership");
       assert.equal(state.databaseStatus, "ok");
       assert.equal(typeof state.pid, "number");
       assert.ok(state.pid > 0);
@@ -205,7 +205,7 @@ describe("BackendManager with the real Python backend", () => {
 
       const health = await new BackendClient({ port: state.port, token: TOKEN }).health();
       assert.equal(health.status, "ok");
-      assert.equal(health.database.schema_revision, "0001_initial");
+      assert.equal(health.database.schema_revision, "0002_v2_account_ownership");
 
       const backendLog = fs.readFileSync(path.join(logsDir, "backend.log"), "utf8");
       assert.match(backendLog, /Database ready/);

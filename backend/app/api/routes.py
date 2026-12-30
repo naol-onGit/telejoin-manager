@@ -12,8 +12,10 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app import __version__
+from app.api.accounts_routes import router as accounts_router
 from app.api.dashboard_routes import router as dashboard_router
 from app.api.deps import require_local_token
+from app.api.links_routes import router as links_router
 from app.api.queue_routes import router as queue_router
 from app.api.settings_routes import router as settings_router
 from app.api.telegram_routes import router as telegram_router
@@ -22,6 +24,8 @@ from app.schemas.health import DatabaseHealth, HealthResponse, ShutdownResponse
 
 api_router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_local_token)])
 api_router.include_router(telegram_router)
+api_router.include_router(accounts_router)
+api_router.include_router(links_router)
 api_router.include_router(queue_router)
 api_router.include_router(dashboard_router)
 api_router.include_router(settings_router)

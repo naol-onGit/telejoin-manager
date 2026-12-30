@@ -28,6 +28,7 @@ from app.config import Settings
 from app.database import checkpoint_database, create_database_engine, create_session_factory
 from app.logging_config import configure_logging, reset_logging
 from app.middleware import RequestBodyLimitMiddleware
+from app.services.collected_link_service import CollectedLinkService
 from app.services.migration_service import run_migrations
 from app.services.queue_service import QueueService
 from app.services.settings_service import SettingsService
@@ -71,6 +72,7 @@ def create_app(
         app.state.engine = None
         app.state.session_factory = None
         app.state.telegram_auth = None
+        app.state.collected_link_service = None
         app.state.queue_service = None
         app.state.queue_worker = None
         app.state.settings_service = None
@@ -90,6 +92,7 @@ def create_app(
                 resolved_settings.database_path,
                 resolved_settings.backups_dir,
                 keep_backups=resolved_settings.backup_keep,
+                data_dir=resolved_settings.data_dir,
             )
             logger.info(
                 "Database ready (revision=%s, migrated=%s, backup=%s)",
@@ -109,6 +112,12 @@ def create_app(
                 client_factory=telegram_client_factory,
             )
             app.state.telegram_auth = telegram_auth
+            collected_link_service = CollectedLinkService(
+                resolved_settings,
+                session_factory,
+                telegram_auth=telegram_auth,
+            )
+            app.state.collected_link_service = collected_link_service
             queue_service = QueueService(resolved_settings, session_factory)
             await queue_service.recover_interrupted()
             app.state.settings_service = SettingsService(session_factory)
@@ -166,6 +175,7 @@ def create_app(
     app.state.engine = None
     app.state.session_factory = None
     app.state.telegram_auth = None
+    app.state.collected_link_service = None
     app.state.queue_service = None
     app.state.queue_worker = None
     app.state.settings_service = None

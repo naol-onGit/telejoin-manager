@@ -59,6 +59,14 @@ USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
 INVITE_HASH_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 POST_ID_RE = re.compile(r"^[0-9]{1,12}$")
 TOKEN_SPLIT_RE = re.compile(r"[\s,;]+")
+LINK_EXTRACT_RE = re.compile(
+    r"(?i)(?<![\w@.-])"
+    r"(?:"
+    r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/[^\s<>\"'`]+"
+    r"|tg://(?:resolve|join)\?[^\s<>\"'`]+"
+    r")"
+)
+TRAILING_LINK_PUNCTUATION = ".,;:!?)]}>\"'`，。；：！？）】》」』”’"
 MASK_INVITE_RE = re.compile(
     r"(?i)((?:(?:t\.me|telegram\.me|telegram\.dog)/(?:\+|joinchat/))|(?:[?&]invite=))"
     r"([A-Za-z0-9_-]+)"
@@ -144,6 +152,37 @@ def split_batch(text: str, *, limit: int = MAX_LINKS_PER_BATCH) -> list[str]:
             f"Paste up to {limit} links at a time. Found {len(tokens)} entries.",
         )
     return tokens
+
+
+def extract_links(text: str, *, limit: int = MAX_LINKS_PER_BATCH) -> list[str]:
+    """Extract Telegram link candidates from arbitrary pasted message text.
+
+    Unlike :func:`split_batch`, surrounding words and punctuation are ignored
+    and only Telegram-looking links are returned. Invalid Telegram-looking
+    candidates are kept so the caller can report a safe validation error for
+    each one instead of silently dropping it.
+    """
+
+    if not text or not text.strip():
+        raise LinkParseError("empty_input", "Paste text containing at least one Telegram link.")
+    candidates: list[str] = []
+    for match in LINK_EXTRACT_RE.finditer(text):
+        value = match.group(0).strip()
+        while value and value[-1] in TRAILING_LINK_PUNCTUATION:
+            value = value[:-1]
+        if value:
+            candidates.append(value)
+    if not candidates:
+        raise LinkParseError(
+            "no_links_found",
+            "No Telegram links were found in the pasted text.",
+        )
+    if len(candidates) > limit:
+        raise LinkParseError(
+            "too_many_links",
+            f"Paste up to {limit} links at a time. Found {len(candidates)} links.",
+        )
+    return candidates
 
 
 def _parse_tg_link(value: str) -> ParsedLink:

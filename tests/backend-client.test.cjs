@@ -28,7 +28,7 @@ const HEALTHY_BODY = {
   service: "telejoin-backend",
   version: "0.1.0",
   uptime_seconds: 12.5,
-  database: { status: "ok", schema_revision: "0001_initial" },
+  database: { status: "ok", schema_revision: "0002_v2_account_ownership" },
 };
 
 describe("BackendClient.health", () => {
@@ -48,7 +48,7 @@ describe("BackendClient.health", () => {
       service: "telejoin-backend",
       version: "0.1.0",
       uptime_seconds: 12.5,
-      database: { status: "ok", schema_revision: "0001_initial" },
+      database: { status: "ok", schema_revision: "0002_v2_account_ownership" },
     });
   });
 

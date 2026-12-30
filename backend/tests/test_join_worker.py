@@ -308,11 +308,12 @@ def seed_connected_account(settings: Settings) -> None:
         (
             "INSERT OR REPLACE INTO telegram_account "
             "(id, telegram_user_id, username, display_name, phone_masked, session_file, "
-            "is_authorized, connected_at, last_verified_at, created_at, updated_at) "
+            "is_authorized, account_kind, connection_status, connected_at, "
+            "last_verified_at, created_at, updated_at) "
             "VALUES (1, 987654321, 'alice', 'Alice Example', '+14***23', "
-            "'telegram.session.enc', 1, '2026-01-01T00:00:00+00:00', "
+            "'telegram.session.enc', 1, 'telegram', 'connected', "
             "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', "
-            "'2026-01-01T00:00:00+00:00')"
+            "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
         ),
     )
 
@@ -1008,10 +1009,14 @@ async def test_worker_pauses_queue_when_session_is_rejected_before_join(make_set
         assert state.items[0].error_code == "session_revoked"
         assert state.items[0].attempt_count == 1
         assert state.items[1].status == "pending"
-        assert db_query(
-            settings,
-            "SELECT is_authorized FROM telegram_account WHERE id = 1",
-        ) == [(0,)]
+        await wait_until(
+            lambda: db_query(
+                settings,
+                "SELECT is_authorized FROM telegram_account WHERE id = 1",
+            )
+            == [(0,)],
+            message="account invalidation after connect rejection",
+        )
         await wait_until(
             lambda: world.clients[0].disconnected,
             message="client disconnect after connect rejection",
